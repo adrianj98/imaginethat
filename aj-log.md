@@ -38,3 +38,7 @@
 - `Makefile`: `golib` now depends on `gocryptfs-lib/internal`, which runs the sync when missing; `make golib-sync` regenerates on demand.
 - `.gitignore` / `gocryptfs-lib/go.sum`: go.sum is now committed (as webserver/go.sum already is).
   - Why: both were gitignored with nothing to recreate them, so `make build` failed on any new clone.
+
+## 2026-10-28 — Merged local main into feature/webgocrypto
+- Fast-forwarded `feature/webgocrypto` from `cc33109` to main's `0357496` (6 commits: gocryptfs-lib in-memory config fix, SwiftPM bin path, test fixtures, osascript E2E, Peekaboo removal, golib sync script + go.sum).
+  - Why: bring the branch up to date with main; no conflicts.
