@@ -408,8 +408,8 @@ func TestCancelLeavesNoPartial(t *testing.T) {
 			if n := destFake.names(); len(n) != 0 {
 				t.Errorf("files left behind: %v", n)
 			}
-			if got := aborts.Load(); got < tc.aborts {
-				t.Errorf("aborts = %d, want at least %d", got, tc.aborts)
+			if got := aborts.Load(); got != tc.aborts {
+				t.Errorf("aborts = %d, want %d", got, tc.aborts)
 			}
 		})
 	}
@@ -475,7 +475,11 @@ func TestRemoveSourceDuringCopy(t *testing.T) {
 	src.Seed("a.bin", pattern(big))
 	dest := writer{newFake()}
 	from := addSource(t, m, src)
-	id, err := m.StartCopy([]source.CopyItem{{FromSource: from, FromPath: "a.bin", ToSource: addSource(t, m, dest), ToPath: "a.bin"}})
+	to := addSource(t, m, dest)
+	id, err := m.StartCopy([]source.CopyItem{
+		{FromSource: from, FromPath: "a.bin", ToSource: to, ToPath: "a.bin"},
+		{FromSource: from, FromPath: "a.bin", ToSource: to, ToPath: "b.bin"}, // still queued
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,9 +496,10 @@ func TestRemoveSourceDuringCopy(t *testing.T) {
 		t.Fatal("Remove deadlocked on a blocked read")
 	}
 	close(gate)
-	st := waitFinished(t, m, id).Items[0]
-	if st.State != source.ItemCancelled {
-		t.Fatalf("state %s: %s", st.State, st.Error)
+	for i, st := range waitFinished(t, m, id).Items {
+		if st.State != source.ItemCancelled {
+			t.Errorf("item %d: state %s: %s", i, st.State, st.Error)
+		}
 	}
 	if n := dest.names(); len(n) != 0 {
 		t.Errorf("files left behind: %v", n)
@@ -504,5 +509,115 @@ func TestRemoveSourceDuringCopy(t *testing.T) {
 func TestStartCopyNeedsItems(t *testing.T) {
 	if _, err := plainManager(t).StartCopy(nil); err == nil || strings.TrimSpace(err.Error()) == "" {
 		t.Errorf("StartCopy(nil) = %v", err)
+	}
+}
+
+// watchDisk polls dirs for marker while a copy runs. stop returns what it saw.
+func watchDisk(t *testing.T, marker []byte, dirs ...string) (stop func() []string) {
+	quit, done := make(chan struct{}), make(chan []string, 1)
+	go func() {
+		var seen []string
+		for {
+			select {
+			case <-quit:
+				done <- seen
+				return
+			case <-time.After(2 * time.Millisecond):
+				seen = append(seen, scanFor(t, marker, dirs...)...)
+			}
+		}
+	}()
+	return func() []string { close(quit); return <-done }
+}
+
+func unlockedVault(t *testing.T, m *source.Manager, content map[string][]byte) (vid, dir string) {
+	t.Helper()
+	ctx := context.Background()
+	dir = vaultFolder(t)
+	pid, err := m.Add(ctx, "folder", map[string]string{"path": dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vid, err = m.UnlockVault(ctx, pid, "v", testPassword, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vs, _ := m.Source(vid)
+	for p, data := range content {
+		w, err := vs.(source.Writer).Create(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Write(data)
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return vid, dir
+}
+
+func TestCopyOutOfVaultKeepsPlaintextInMemory(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	m, mdir := func() (*source.Manager, string) {
+		d := t.TempDir()
+		mm, _ := newManager(t, d, newMemHost())
+		return mm, d
+	}()
+	marker := []byte("OUTBOUND-MARKER-0123456789")
+	data := bytes.Repeat(marker, 4<<20/len(marker))
+	vid, vdir := unlockedVault(t, m, map[string][]byte{"a.bin": data})
+
+	// Into a plain destination: the marker may appear there and nowhere else.
+	out := t.TempDir()
+	to, err := m.Add(context.Background(), "folder", map[string]string{"path": out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := watchDisk(t, marker, tmp, vdir, mdir)
+	st := oneCopy(t, m, vid, "a.bin", to, "a.bin")
+	if seen := stop(); len(seen) > 0 {
+		t.Errorf("plaintext outside the destination mid-copy: %v", seen)
+	}
+	if st.State != source.ItemDone {
+		t.Fatalf("state %s: %s", st.State, st.Error)
+	}
+	if got := scanFor(t, marker, tmp, vdir, mdir); len(got) > 0 {
+		t.Errorf("plaintext left in temp or vault folders: %v", got)
+	}
+	if got := scanFor(t, marker, out); len(got) != 1 || filepath.Base(got[0]) != "a.bin" {
+		t.Errorf("plaintext in destination folder: %v, want only a.bin", got)
+	}
+}
+
+func TestCopyBetweenVaultsKeepsPlaintextInMemory(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	d := t.TempDir()
+	m, _ := newManager(t, d, newMemHost())
+	marker := []byte("VAULT2VAULT-MARKER-0123456789")
+	data := bytes.Repeat(marker, 4<<20/len(marker))
+	from, fdir := unlockedVault(t, m, map[string][]byte{"a.bin": data})
+	to, tdir := unlockedVault(t, m, nil)
+
+	stop := watchDisk(t, marker, tmp, fdir, tdir, d)
+	st := oneCopy(t, m, from, "a.bin", to, "copy/a.bin")
+	if seen := stop(); len(seen) > 0 {
+		t.Errorf("plaintext on disk mid-copy: %v", seen)
+	}
+	if st.State != source.ItemDone {
+		t.Fatalf("state %s: %s", st.State, st.Error)
+	}
+	if got := scanFor(t, marker, tmp, fdir, tdir, d); len(got) > 0 {
+		t.Errorf("plaintext on disk after copy: %v", got)
+	}
+	vs, _ := m.Source(to)
+	f, err := vs.Open(context.Background(), "copy/a.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if got, _ := io.ReadAll(io.NewSectionReader(f, 0, f.Size())); !bytes.Equal(got, data) {
+		t.Error("copied vault content differs")
 	}
 }

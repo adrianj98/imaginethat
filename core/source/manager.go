@@ -550,6 +550,22 @@ func (m *Manager) List(ctx context.Context, id, p string) ([]Entry, error) {
 // deletes no files and no saved vault passwords; it does delete the source's
 // own secrets.
 func (m *Manager) Remove(ctx context.Context, id string) error {
+	// Stop the copies before the handles go, so none is left to fail with
+	// not-found instead of ending cancelled.
+	m.mu.Lock()
+	_, ok := m.find(id)
+	pre := []string{id}
+	for vid, v := range m.vaults {
+		if v.parent == id {
+			pre = append(pre, vid)
+		}
+	}
+	m.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("source: no source %s", id)
+	}
+	m.cancelCopies(pre)
+
 	m.mu.Lock()
 	sv, ok := m.find(id)
 	if !ok {
@@ -587,7 +603,7 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	delete(m.offline, id)
 	m.mu.Unlock()
 
-	m.cancelCopies(affected)
+	m.cancelCopies(affected) // catches a vault unlocked since the first pass
 	for _, c := range closers {
 		c.Close()
 	}
@@ -682,13 +698,19 @@ func (m *Manager) UnlockVault(ctx context.Context, id, root, password string, sa
 // LockVault closes an unlocked vault.
 func (m *Manager) LockVault(id string) error {
 	m.mu.Lock()
+	_, ok := m.vaults[id]
+	m.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("source: no unlocked vault %s", id)
+	}
+	m.cancelCopies([]string{id})
+	m.mu.Lock()
 	v, ok := m.vaults[id]
 	delete(m.vaults, id)
 	m.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("source: no unlocked vault %s", id)
 	}
-	m.cancelCopies([]string{id})
 	err := v.src.Close()
 	m.closeThumbs([]string{id})
 	m.changed(v.parent)

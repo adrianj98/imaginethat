@@ -81,6 +81,11 @@ type copyState struct {
 	mu      sync.Mutex
 	seq     int
 	batches []*batch
+	dying   map[string]bool // sources removed or locked; nothing may start on them
+}
+
+func (c *copyState) dyingLocked(it *copyItem) bool {
+	return c.dying[it.FromSource] || c.dying[it.ToSource]
 }
 
 func (m *Manager) copiesChanged(job string) {
@@ -210,6 +215,12 @@ func (m *Manager) runBatch(ctx context.Context, b *batch) {
 			m.copies.mu.Unlock()
 			continue
 		}
+		if m.copies.dyingLocked(it) {
+			it.state = ItemCancelled
+			m.copies.mu.Unlock()
+			m.copiesChanged(b.id)
+			continue
+		}
 		ictx, cancel := context.WithCancel(ctx)
 		it.cancel, it.finished = cancel, make(chan struct{})
 		it.state = ItemRunning
@@ -274,7 +285,7 @@ func (m *Manager) finishItem(it *copyItem, skipped bool, size int64, err error, 
 	it.cancel, it.finished = nil, nil
 }
 
-// cancelCopies cancels every queued or running file that reads from or writes
+// cancelCopies marks the sources as going away, so nothing new starts on them, and cancels every queued or running file that reads from or writes
 // to one of the sources, then waits up to removeWait for the running ones to
 // stop, so the caller can close the sources.
 func (m *Manager) cancelCopies(sourceIDs []string) {
@@ -287,7 +298,14 @@ func (m *Manager) cancelCopies(sourceIDs []string) {
 		return false
 	}
 	var waits []chan struct{}
+	changed := false
 	m.copies.mu.Lock()
+	if m.copies.dying == nil {
+		m.copies.dying = map[string]bool{}
+	}
+	for _, id := range sourceIDs {
+		m.copies.dying[id] = true
+	}
 	for _, b := range m.copies.batches {
 		for _, it := range b.items {
 			if !touches(it) {
@@ -296,17 +314,21 @@ func (m *Manager) cancelCopies(sourceIDs []string) {
 			switch it.state {
 			case ItemQueued:
 				it.state = ItemCancelled
+				changed = true
 			case ItemRunning:
 				it.cancel()
 				waits = append(waits, it.finished)
+				changed = true
 			}
 		}
 	}
 	m.copies.mu.Unlock()
+	if changed {
+		m.copiesChanged("")
+	}
 	if len(waits) == 0 {
 		return
 	}
-	m.copiesChanged("")
 	deadline := time.NewTimer(removeWait)
 	defer deadline.Stop()
 	for _, w := range waits {
@@ -392,47 +414,30 @@ func destinationSize(ctx context.Context, s Source, p string) (size int64, found
 	return 0, false, nil
 }
 
-// writeThrough streams r into a new file at p. A writer that can be aborted
-// writes to the final name and is aborted on failure. Any other writes to a
-// hidden name next to it and is renamed onto the final name once complete.
-// Whether a writer can abort is only known once it exists, so a trial writer
-// is made under the hidden name first.
+// writeThrough streams r into a new file at p. It writes to a hidden name
+// beside p and renames it onto p once complete, so nothing partial is ever
+// under the final name (the same-name check already ran, so p is free). On
+// failure a writer that can Abort is aborted; any other is closed and its
+// hidden file deleted.
 func writeThrough(ctx context.Context, w Writer, p string, r io.Reader, size int64) error {
 	tmp := hiddenName(p)
 	wc, err := w.Create(ctx, tmp)
 	if err != nil {
 		return err
 	}
-	if ab, ok := wc.(Aborter); ok {
-		if err := ab.Abort(); err != nil {
-			return err
-		}
-		wc, err = w.Create(ctx, p)
-		if err != nil {
-			return err
-		}
-		ab, ok := wc.(Aborter)
-		if !ok {
-			return fmt.Errorf("source: %T gave writers that differ in abort support", w)
-		}
-		if err := stream(wc, r, size); err != nil {
-			ab.Abort()
-			return err
-		}
-		if err := wc.Close(); err != nil {
-			ab.Abort()
-			return err
-		}
-		return nil
-	}
-
 	discard := func() {
+		if ab, ok := wc.(Aborter); ok {
+			ab.Abort()
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		w.Delete(ctx, tmp)
 	}
 	if err := stream(wc, r, size); err != nil {
-		wc.Close()
+		if _, ok := wc.(Aborter); !ok {
+			wc.Close() // a writer that cannot abort still has to be released
+		}
 		discard()
 		return err
 	}
@@ -441,7 +446,9 @@ func writeThrough(ctx context.Context, w Writer, p string, r io.Reader, size int
 		return err
 	}
 	if err := w.Rename(ctx, tmp, p); err != nil {
-		discard()
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		w.Delete(ctx, tmp)
 		return err
 	}
 	return nil
