@@ -143,7 +143,7 @@ func (v *writableVault) Create(ctx context.Context, p string) (io.WriteCloser, e
 	pr, pw := io.Pipe()
 	w := &vaultWriter{pw: pw, done: make(chan error, 1)}
 	go func() {
-		_, err := v.sess.Create(clean, &ctxReader{ctx: ctx, r: pr})
+		_, err := v.sess.Replace(clean, &ctxReader{ctx: ctx, r: pr})
 		pr.CloseWithError(err) // a failed write must fail the writer, not block it
 		w.done <- err
 	}()

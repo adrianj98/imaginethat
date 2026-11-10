@@ -190,3 +190,24 @@ func TestAbortLeavesNothing(t *testing.T) {
 		t.Errorf("after Abort sub holds %v, %v; want nothing", left, err)
 	}
 }
+
+func TestCreateOverwritesAndAbortKeepsOriginal(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	src := connect(t, dir)
+	sourcetest.Seed(t, src, "a.jpg", []byte("original"))
+
+	w, _ := src.(source.Writer).Create(ctx, "a.jpg")
+	w.Write([]byte("replacement"))
+	if err := w.(source.Aborter).Abort(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "a.jpg")); string(b) != "original" {
+		t.Errorf("after Abort the file holds %q, want original", b)
+	}
+
+	sourcetest.Seed(t, src, "a.jpg", []byte("new"))
+	if b, _ := os.ReadFile(filepath.Join(dir, "a.jpg")); string(b) != "new" {
+		t.Errorf("after overwrite the file holds %q, want new", b)
+	}
+}

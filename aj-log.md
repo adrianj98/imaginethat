@@ -743,3 +743,8 @@ User direction: vaults sit one level above the transport so any source can have 
 - **core/source/source.go, folder/folder.go, vaultsource.go:** new optional `Aborter` (`Abort()` discards the write, `Close` still commits), implemented by the folder writer and the vault writer. *Why:* copies need to cancel without leaving a file under the final name.
 - **core/source/vaultsource_test.go, folder/folder_test.go:** shared suite over a vault, wrong password, read-only storage, existing fixture vault, saved-password key, abort tests, and a scan proving no plaintext reaches the vault dir or temp dir.
 - **Not checked:** no app code uses `Unlock` yet; a vault `Create` over an existing name fails with `ErrExists` where the folder source overwrites.
+
+## 2026-11-09 — Task 3 fix: Create overwrites
+- **core/source/vaultsource.go:** vault `Create` now streams through `Session.Replace` (which creates when absent), so it overwrites like the folder source. *Why:* saving an edited image replaces the original; an aborted replace leaves the original intact.
+- **core/source/source.go:** `Writer` doc says Create overwrites and the old content stays until Close commits.
+- **Tests:** `TestVaultCreateOverwrites`, `TestVaultAbortKeepsOriginal`, folder `TestCreateOverwritesAndAbortKeepsOriginal`.

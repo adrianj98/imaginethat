@@ -281,3 +281,56 @@ func listNames(t *testing.T, dir string) map[string]bool {
 	}
 	return m
 }
+
+func writeVault(t *testing.T, v source.Source, p, data string) io.WriteCloser {
+	t.Helper()
+	w, err := v.(source.Writer).Create(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func readVault(t *testing.T, v source.Source, p string) string {
+	t.Helper()
+	f, err := v.Open(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.NewSectionReader(f, 0, f.Size()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestVaultCreateOverwrites(t *testing.T) {
+	_, _, v := newVault(t)
+	sourcetest.Seed(t, v, "d/a.jpg", []byte("old content"))
+	w := writeVault(t, v, "d/a.jpg", "new")
+	if got := readVault(t, v, "d/a.jpg"); got != "old content" {
+		t.Errorf("before Close the file holds %q, want the old content", got)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readVault(t, v, "d/a.jpg"); got != "new" {
+		t.Errorf("after Close the file holds %q, want %q", got, "new")
+	}
+}
+
+func TestVaultAbortKeepsOriginal(t *testing.T) {
+	_, _, v := newVault(t)
+	sourcetest.Seed(t, v, "a.jpg", []byte("original"))
+	w := writeVault(t, v, "a.jpg", "replacement")
+	if err := w.(source.Aborter).Abort(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readVault(t, v, "a.jpg"); got != "original" {
+		t.Errorf("after Abort the file holds %q, want %q", got, "original")
+	}
+}

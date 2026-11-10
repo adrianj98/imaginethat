@@ -93,7 +93,8 @@ type Source interface {
 }
 
 // Writer is implemented by sources that can be changed. Create makes any
-// missing parent folders of path.
+// missing parent folders of path. Create overwrites an existing file; the old
+// content stays until Close commits.
 type Writer interface {
 	Create(ctx context.Context, path string) (io.WriteCloser, error)
 	Mkdir(ctx context.Context, path string) error
