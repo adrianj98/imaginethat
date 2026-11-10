@@ -83,6 +83,11 @@ public final class PasswordStore: @unchecked Sendable {
         FileManager.default.fileExists(atPath: plaintextFileURL.path)
     }
 
+    /// Check if an encrypted password file exists.
+    public var hasEncryptedPasswords: Bool {
+        FileManager.default.fileExists(atPath: encryptedFileURL.path)
+    }
+
     // MARK: - Private
 
     private func loadPlaintext() throws -> [String: String] {

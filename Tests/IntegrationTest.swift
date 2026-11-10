@@ -7,6 +7,7 @@ import ImageThatCore
 @main
 struct IntegrationTest {
     static func main() async {
+        setvbuf(stdout, nil, _IOLBF, 0) // so a stalled run shows the check it reached
         var passed = 0
         var failed = 0
 
@@ -235,6 +236,8 @@ final class FakeKeychain: SourceSecretKeychain, @unchecked Sendable {
     private var masterKey: Data?
     private var unlockFailure: Error?
     private var unlockRefused = false
+    private var flagLost = false
+    private var saves = 0
     private var credentials: [String: String] = [:]
     private var reads = 0
 
@@ -247,11 +250,14 @@ final class FakeKeychain: SourceSecretKeychain, @unchecked Sendable {
     func failUnlock(with error: Error?) { lock.withLock { unlockFailure = error } }
     /// `getMasterKey` returns nil with the key still saved, as a failed Touch ID does.
     func refuseUnlock(_ refused: Bool) { lock.withLock { unlockRefused = refused } }
+    /// The settings flag is gone while the Keychain item survives.
+    func loseFlag() { lock.withLock { flagLost = true } }
+    var masterKeySaves: Int { lock.withLock { saves } }
     var masterKeyReads: Int { lock.withLock { reads } }
     var storedMasterKey: Data? { lock.withLock { masterKey } }
     var credentialKeys: [String] { lock.withLock { Array(credentials.keys) } }
 
-    func hasMasterKey() -> Bool { lock.withLock { masterKey != nil } }
+    func hasMasterKey() -> Bool { lock.withLock { masterKey != nil && !flagLost } }
 
     func getMasterKey() throws -> Data? {
         try lock.withLock {
@@ -261,7 +267,12 @@ final class FakeKeychain: SourceSecretKeychain, @unchecked Sendable {
         }
     }
 
-    func saveMasterKey(_ key: Data) throws { lock.withLock { masterKey = key } }
+    func saveMasterKey(_ key: Data) throws {
+        lock.withLock {
+            saves += 1
+            masterKey = key
+        }
+    }
 
     func credential(forKey key: String) throws -> String? { lock.withLock { credentials[key] } }
 
@@ -770,6 +781,7 @@ enum SourceAdapterTest {
         checkVaultKeys(check)
         checkSecretFailures(check)
         checkSecretWrites(check)
+        checkLostMasterKeyFlag(check)
         checkPlaintextMode(check)
         checkConnectionCredentials(check)
         checkRealKeychain(check)
@@ -892,6 +904,52 @@ enum SourceAdapterTest {
         check("only that key goes", left == ["/a/vault": "first"], "got \(left.keys)")
     }
 
+    /// `hasMasterKey` is only a flag in the settings file, so a saved key and
+    /// the password file can outlive it. One `secretSet` must not replace them.
+    static func checkLostMasterKeyFlag(_ check: Check) {
+        func filledStore(_ name: String) -> (PasswordStore, URL, Data) {
+            let store = makeStore(name)
+            try? store.save(password: "pw", forVault: "/a/vault", masterKey: masterKey)
+            let file = scratch.appendingPathComponent(name).appendingPathComponent("vault-passwords.enc")
+            return (store, file, (try? Data(contentsOf: file)) ?? Data())
+        }
+        func expectRefused(_ name: String, _ store: PasswordStore, _ keychain: FakeKeychain, file: URL, original: Data,
+                           itemAfter: Data?, error prefix: String? = nil) {
+            let error = secretSet(makeHost(store, keychain), "/b/vault", "pw2")
+            check("\(name): the save errors", error != nil && (prefix.map { error?.hasPrefix($0) == true } ?? true),
+                  "got \(String(describing: error))")
+            check("\(name): the password file is untouched", !original.isEmpty && (try? Data(contentsOf: file)) == original, "")
+            check("\(name): the Keychain item is untouched",
+                  keychain.masterKeySaves == 0 && keychain.storedMasterKey == itemAfter,
+                  "saves=\(keychain.masterKeySaves)")
+        }
+
+        let (locked, lockedFile, lockedBytes) = filledStore("lost-flag-locked")
+        let refusing = FakeKeychain(masterKey: masterKey)
+        refusing.loseFlag()
+        refusing.refuseUnlock(true)
+        expectRefused("no flag and no key to read", locked, refusing, file: lockedFile, original: lockedBytes, itemAfter: masterKey)
+
+        let (cancelStore, cancelFile, cancelBytes) = filledStore("lost-flag-cancel")
+        let cancelling = FakeKeychain(masterKey: masterKey)
+        cancelling.loseFlag()
+        cancelling.failUnlock(with: KeychainError.userCancelled)
+        expectRefused("no flag and Touch ID cancelled", cancelStore, cancelling, file: cancelFile, original: cancelBytes,
+                      itemAfter: masterKey, error: "cancelled: ")
+
+        let (gone, goneFile, goneBytes) = filledStore("lost-flag-gone")
+        expectRefused("a password file with no key anywhere", gone, FakeKeychain(), file: goneFile, original: goneBytes, itemAfter: nil)
+
+        let (kept, _, _) = filledStore("lost-flag-kept")
+        let surviving = FakeKeychain(masterKey: masterKey)
+        surviving.loseFlag()
+        let error = secretSet(makeHost(kept, surviving), "/b/vault", "pw2")
+        check("a lost flag still finds the Keychain item", error == nil, "got \(String(describing: error))")
+        check("the saved key is not replaced", surviving.masterKeySaves == 0 && surviving.storedMasterKey == masterKey, "")
+        let both = (try? kept.loadAll(masterKey: masterKey)) ?? [:]
+        check("earlier passwords survive the save", both == ["/a/vault": "pw", "/b/vault": "pw2"], "got \(both.keys)")
+    }
+
     static func checkPlaintextMode(_ check: Check) {
         let store = makeStore("plaintext", plaintext: true)
         let keychain = FakeKeychain()
@@ -1007,10 +1065,39 @@ enum SourceAdapterTest {
         }
     }
 
+    /// Where AVFoundation or the app would spill media to, if anything did.
+    static var videoSpillRoots: [URL] {
+        var roots = [URL(fileURLWithPath: NSTemporaryDirectory()), AppPaths.cacheRoot]
+        roots += FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+        return roots
+    }
+
+    static func allFiles(under roots: [URL]) -> Set<String> {
+        var paths = Set<String>()
+        for root in roots {
+            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey]) else { continue }
+            for case let url as URL in walker.allObjects
+            where (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                paths.insert(url.path)
+            }
+        }
+        return paths
+    }
+
+    /// Reads only files that were not there before, so other apps' caches stay unread.
+    static func newFiles(containing marker: Data, under roots: [URL], excluding existing: Set<String>) -> [String] {
+        allFiles(under: roots).subtracting(existing).filter { path in
+            guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else { return false }
+            return bytes.range(of: marker) != nil
+        }
+    }
+
     /// Plays in the vault as `checkFolderVideo` does on a folder, leaving no plaintext behind.
     static func checkVaultVideo(bridge: SourceBridge, vault: GoSource, vaultID: String, vaultDir: URL, check: Check) async {
         do {
             let bytes = try Data(contentsOf: videoFolder.appendingPathComponent("clip.mp4"))
+            let spillRoots = videoSpillRoots
+            let existing = allFiles(under: spillRoots)
             try await vault.writeChunks(GoSourceTest.chunks(of: bytes), to: "clip.mp4", totalSize: Int64(bytes.count))
             guard let clip = try await vault.listMedia().first(where: { $0.name == "clip.mp4" }) else {
                 check("the vault lists the video", false, "")
@@ -1022,6 +1109,15 @@ enum SourceAdapterTest {
 
             let leaks = GoSourceTest.filesContaining(bytes, under: [vaultDir, GoSourceTest.scratch])
             check("playing a vault video leaves no plaintext on disk", leaks.isEmpty, "found in \(leaks)")
+
+            let spilled = newFiles(containing: bytes, under: spillRoots, excluding: existing)
+            check("a vault video adds no plaintext to the temp and cache folders", spilled.isEmpty, "found in \(spilled)")
+            let decoy = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("imagethat-spill-check-\(UUID().uuidString)")
+            try bytes.write(to: decoy)
+            let caught = newFiles(containing: bytes, under: spillRoots, excluding: existing)
+            try FileManager.default.removeItem(at: decoy)
+            check("the temp folder scan finds a file it should",
+                  caught.map { ($0 as NSString).lastPathComponent } == [decoy.lastPathComponent], "got \(caught)")
             try await vault.deleteItem(clip)
         } catch {
             check("video in a vault", false, "\(error)")

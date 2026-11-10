@@ -66,7 +66,7 @@ public final class SourceSecrets: @unchecked Sendable {
         try lock.withLock {
             if passwords.isPlaintext {
                 try passwords.save(password: value, forVault: key)
-            } else if let masterKey = try existingMasterKey() {
+            } else if let masterKey = try existingMasterKey() ?? unflaggedMasterKey() {
                 // `save` treats an unreadable file as empty and would replace it.
                 _ = try passwords.loadAll(masterKey: masterKey)
                 try passwords.save(password: value, forVault: key, masterKey: masterKey)
@@ -110,6 +110,15 @@ public final class SourceSecrets: @unchecked Sendable {
             return nil
         }
         masterKey = key
+        return key
+    }
+
+    /// `hasMasterKey` is only a flag in the settings file. With an encrypted
+    /// file present, a lost flag must not pass for no key: creating one would
+    /// replace the real key and rewrite the file, losing every saved password.
+    private func unflaggedMasterKey() throws -> Data? {
+        guard passwords.hasEncryptedPasswords else { return nil }
+        guard let key = try keychain.getMasterKey() else { throw SourceSecretsError.passwordsLocked }
         return key
     }
 
