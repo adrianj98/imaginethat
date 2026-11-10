@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -154,6 +153,9 @@ type plainFake struct {
 	sess     *vault.Session
 	unlocked atomic.Bool
 	unlocks  atomic.Int64
+	// failMove refuses moving a hidden upload into place; failDelete
+	// refuses deleting one.
+	failMove, failDelete atomic.Bool
 }
 
 func newPlainFake(t *testing.T) (*plainFake, string) {
@@ -169,11 +171,12 @@ func newPlainFake(t *testing.T) (*plainFake, string) {
 
 func vaultErr(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, vault.ErrNotFound), errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, vault.ErrNotFound):
 		http.Error(w, "not found", http.StatusNotFound)
 	case errors.Is(err, vault.ErrExists):
 		http.Error(w, "exists", http.StatusConflict)
 	default:
+		// Like the real server, a path under a missing folder gets here as 500.
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
@@ -228,10 +231,18 @@ func (f *plainFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case op == "move":
 		var body struct{ From, To string }
 		json.NewDecoder(r.Body).Decode(&body)
+		if f.failMove.Load() && strings.Contains(body.From, ".imagethat-upload-") && !strings.HasSuffix(body.From, ".old") {
+			http.Error(w, "move failed", http.StatusInternalServerError)
+			return
+		}
 		if err := f.sess.Move(body.From, body.To); err != nil {
 			vaultErr(w, err)
 		}
 	case op == "entry":
+		if f.failDelete.Load() && strings.Contains(p, ".imagethat-upload-") {
+			http.Error(w, "delete failed", http.StatusInternalServerError)
+			return
+		}
 		if err := f.sess.Remove(p); err != nil {
 			vaultErr(w, err)
 		}
@@ -543,4 +554,81 @@ func TestClientDecryptStoresOnlyCiphertext(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestServerDecryptFailedMoveKeepsOldFile(t *testing.T) {
+	f, dir := newPlainFake(t)
+	v := unlock(t, mustConnect(t, serve(t, f), ""))
+	sourcetest.Seed(t, v, "a.jpg", []byte("old content"))
+	before := countFiles(t, dir)
+
+	w, err := v.(source.Writer).Create(context.Background(), "a.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write([]byte("new"))
+	f.failMove.Store(true)
+	if err := w.Close(); err == nil {
+		t.Fatal("Close succeeded although the move failed")
+	}
+	f.failMove.Store(false)
+	if got := readAll(t, v, "a.jpg"); got != "old content" {
+		t.Errorf("after a failed commit the file holds %q, want the old content", got)
+	}
+	if after := countFiles(t, dir); after != before {
+		t.Errorf("%d files on the server after the failed commit, %d before", after, before)
+	}
+}
+
+func TestServerDecryptNestedMissingFolders(t *testing.T) {
+	f, _ := newPlainFake(t)
+	v := unlock(t, mustConnect(t, serve(t, f), ""))
+	// The server answers 500 for these; they are still not found.
+	if _, err := v.List(context.Background(), "a/b/c"); errcode.Code(err) != errcode.NotFound {
+		t.Errorf("List under a missing folder = %v, want not_found", err)
+	}
+	if _, err := v.Open(context.Background(), "a/b/c.jpg"); errcode.Code(err) != errcode.NotFound {
+		t.Errorf("Open under a missing folder = %v, want not_found", err)
+	}
+	sourcetest.Seed(t, v, "a/b/c.jpg", []byte("deep"))
+	if got := readAll(t, v, "a/b/c.jpg"); got != "deep" {
+		t.Errorf("deep file holds %q", got)
+	}
+}
+
+func TestServerDecryptReadAfterCloseStaysLocked(t *testing.T) {
+	f, _ := newPlainFake(t)
+	srv := mustConnect(t, serve(t, f), "")
+	v, err := source.Unlock(context.Background(), srv, vaultName, vaultPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before := f.unlocks.Load()
+	if _, err := v.List(context.Background(), ""); errcode.Code(err) != errcode.Locked {
+		t.Errorf("List after Close = %v, want locked", err)
+	}
+	if n := f.unlocks.Load(); n != before || f.unlocked.Load() {
+		t.Errorf("the vault was unlocked again after Close (%d unlocks, was %d)", n, before)
+	}
+}
+
+func TestServerDecryptAbortReportsFailedDelete(t *testing.T) {
+	f, _ := newPlainFake(t)
+	v := unlock(t, mustConnect(t, serve(t, f), ""))
+	w, err := v.(source.Writer).Create(context.Background(), "a.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write([]byte("x"))
+	f.failDelete.Store(true)
+	ab := w.(source.Aborter)
+	if err := ab.Abort(); err == nil {
+		t.Error("Abort = nil although the hidden file could not be deleted")
+	}
+	if err := ab.Abort(); err == nil {
+		t.Error("repeat Abort = nil, want the first result")
+	}
 }

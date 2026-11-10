@@ -48,7 +48,10 @@ func (p *PlainVault) endpoint(op string, query url.Values) string {
 }
 
 func (p *PlainVault) unlock(ctx context.Context) error {
-	body, _ := json.Marshal(map[string]string{"password": p.password})
+	p.mu.Lock()
+	password := p.password
+	p.mu.Unlock()
+	body, _ := json.Marshal(map[string]string{"password": password})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint("unlock", nil), bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -76,6 +79,10 @@ func (p *PlainVault) unlock(ctx context.Context) error {
 // locked it. client is hc, or stream for a body that is not replayable.
 func (p *PlainVault) do(client *http.Client, replay bool, build func() (*http.Request, error)) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
+		// A vault this side has locked stays locked: no unlocking it again.
+		if p.isClosed() {
+			return nil, fmt.Errorf("%w: the vault was locked", ErrLocked)
+		}
 		req, err := build()
 		if err != nil {
 			return nil, err
@@ -95,6 +102,12 @@ func (p *PlainVault) do(client *http.Client, replay bool, build func() (*http.Re
 			return nil, fmt.Errorf("%w: unlocking again failed: %v", ErrLocked, err)
 		}
 	}
+}
+
+func (p *PlainVault) isClosed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed
 }
 
 func (p *PlainVault) get(method, op, path string, query url.Values, header http.Header) (*http.Response, error) {
@@ -274,6 +287,7 @@ func (p *PlainVault) Close() error {
 		return nil
 	}
 	p.closed = true
+	p.password = "" // so nothing can unlock the vault again
 	p.mu.Unlock()
 	req, err := http.NewRequest(http.MethodPost, p.endpoint("lock", nil), nil)
 	if err != nil {

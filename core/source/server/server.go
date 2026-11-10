@@ -304,7 +304,7 @@ func (v *plainVault) List(_ context.Context, p string) ([]source.Entry, error) {
 	}
 	des, err := v.pv.ListDir(clean)
 	if err != nil {
-		return nil, err
+		return nil, v.notFoundOr(clean, err)
 	}
 	out := make([]source.Entry, 0, len(des))
 	for _, de := range des {
@@ -327,9 +327,27 @@ func (v *plainVault) Open(_ context.Context, p string) (xfer.Source, error) {
 	}
 	size, err := v.pv.FileSize(clean)
 	if err != nil {
-		return nil, err
+		return nil, v.notFoundOr(clean, err)
 	}
 	return &plainFile{pv: v.pv, path: clean, size: size}, nil
+}
+
+// notFoundOr turns a failure under a missing folder into a not-found error.
+// The server answers 500 rather than 404 when a folder above the path's parent
+// is missing, so after any other failure the folders above are listed, from
+// the top, to see whether one is missing.
+func (v *plainVault) notFoundOr(clean string, err error) error {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, remote.ErrLocked) || errors.Is(err, remote.ErrWrongPassword) {
+		return err
+	}
+	parts := strings.Split(clean, "/")
+	for i := 1; i < len(parts); i++ {
+		dir := strings.Join(parts[:i], "/")
+		if _, perr := v.pv.ListDir(dir); errors.Is(perr, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %s", fs.ErrNotExist, dir)
+		}
+	}
+	return err
 }
 
 func (v *plainVault) Close() error { return v.pv.Close() }
@@ -390,12 +408,15 @@ func (v *plainVault) Create(_ context.Context, p string) (io.WriteCloser, error)
 	if dir == "." {
 		dir = ""
 	}
-	// Listing the folder also finds out whether the vault is still unlocked,
-	// which the streamed upload cannot do for itself.
-	if _, err := v.pv.ListDir(dir); err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
+	// Listing the root finds out whether the vault is still unlocked, which
+	// the streamed upload cannot do for itself. The server cannot be asked
+	// whether a deep folder exists (it answers 500 when one above its parent
+	// is missing), so the folders are always walked; making one that exists is
+	// a conflict, which is fine.
+	if _, err := v.pv.ListDir(""); err != nil {
+		return nil, err
+	}
+	if dir != "" {
 		if err := v.mkdirAll(dir); err != nil {
 			return nil, err
 		}
@@ -433,44 +454,72 @@ func (w *plainWriter) Write(b []byte) (int, error) { return w.up.Write(b) }
 // Close finishes the upload, then puts the file in place of any old one.
 func (w *plainWriter) Close() error {
 	w.once.Do(func() {
-		if w.err = w.up.Close(); w.err == nil {
-			w.err = w.replace()
-		}
-		if w.err != nil {
+		if w.err = w.up.Close(); w.err != nil {
 			_ = w.pv.Remove(w.tmp)
+			return
 		}
+		w.err = w.replace()
 	})
 	return w.err
 }
 
+// replace moves the old file aside, moves the new one in, and deletes the old
+// one. The server cannot overwrite, and at every step one complete copy
+// survives: if the move fails the old file is put back; if even that fails,
+// both stay on the server under their hidden names.
 func (w *plainWriter) replace() error {
 	dir, name := path.Split(w.dest)
 	des, err := w.pv.ListDir(strings.TrimSuffix(dir, "/"))
 	if err != nil {
+		_ = w.pv.Remove(w.tmp)
 		return err
 	}
+	exists := false
 	for _, de := range des {
 		if de.Name != name {
 			continue
 		}
 		if de.IsDir {
+			_ = w.pv.Remove(w.tmp)
 			return fmt.Errorf("%w: %q is a folder", fs.ErrExist, w.dest)
 		}
-		if err := w.pv.Remove(w.dest); err != nil {
+		exists = true
+	}
+	if !exists {
+		if err := w.pv.Move(w.tmp, w.dest); err != nil {
+			_ = w.pv.Remove(w.tmp)
 			return err
 		}
+		return nil
 	}
-	return w.pv.Move(w.tmp, w.dest)
+	aside := w.tmp + ".old"
+	if err := w.pv.Move(w.dest, aside); err != nil {
+		_ = w.pv.Remove(w.tmp)
+		return err
+	}
+	if err := w.pv.Move(w.tmp, w.dest); err != nil {
+		if rerr := w.pv.Move(aside, w.dest); rerr != nil {
+			return fmt.Errorf("%w (the old file is kept as %s and the new one as %s)", err, aside, w.tmp)
+		}
+		_ = w.pv.Remove(w.tmp)
+		return err
+	}
+	_ = w.pv.Remove(aside) // the new file is in place; a leftover hidden copy is harmless
+	return nil
 }
 
 // Abort drops the upload; nothing appears under the final name and an
 // existing file is left as it was. The upload is finished, not cut off, before
 // the hidden file is deleted: a server cannot tell a cut-off body from a
-// complete one, and could otherwise finish it after the delete.
+// complete one, and could otherwise finish it after the delete. It reports a
+// failure to delete the hidden file, which would stay on the server.
 func (w *plainWriter) Abort() error {
 	w.once.Do(func() {
 		_ = w.up.Close()
-		_ = w.pv.Remove(w.tmp)
+		// Not found is expected when the server refused the upload.
+		if err := w.pv.Remove(w.tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			w.err = err
+		}
 	})
 	return w.err
 }
