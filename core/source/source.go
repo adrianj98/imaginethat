@@ -92,7 +92,8 @@ type Source interface {
 	Close() error
 }
 
-// Writer is implemented by sources that can be changed.
+// Writer is implemented by sources that can be changed. Create makes any
+// missing parent folders of path.
 type Writer interface {
 	Create(ctx context.Context, path string) (io.WriteCloser, error)
 	Mkdir(ctx context.Context, path string) error

@@ -21,12 +21,25 @@ func Open(dir, password string, ranges *cache.Ranges) (*vault.Session, error) {
 	if ranges == nil || !isNetwork(dir) {
 		return vault.OpenLocal(dir, password)
 	}
+	fs, err := VFS(dir, ranges)
+	if err != nil {
+		return nil, err
+	}
+	return vault.Open(fs, password)
+}
+
+// VFS is the storage for the vault at dir: the folder read directly, or, when
+// ranges is set and dir is on a network mount, read through the cache layer.
+func VFS(dir string, ranges *cache.Ranges) (vault.VFS, error) {
+	if ranges == nil || !isNetwork(dir) {
+		return vault.NewLocalFS(dir), nil
+	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
 	src := &source{LocalFS: vault.NewLocalFS(abs), root: abs}
-	return vault.Open(cachefs.NewWrite(src, ranges, "file\x00"+abs+"\x00"), password)
+	return cachefs.NewWrite(src, ranges, "file\x00"+abs+"\x00"), nil
 }
 
 // isNetwork is IsNetworkMount; tests swap it to exercise the cached path

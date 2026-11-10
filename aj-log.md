@@ -727,3 +727,9 @@ User direction: vaults sit one level above the transport so any source can have 
 - **core/source/*_test.go:** in-memory fake (with and without `Writer`), `TestClassify`, `TestRegistry`.
 - **core/Makefile:** `./source/...` added to `test` and `test-short`.
 - **Not checked:** nothing uses the contract yet. `make deps` was run to create the git-ignored `core/internal/gocryptfs`.
+
+## 2026-11-09 — Task 2: folder source
+- **core/source/folder/folder.go, folder_test.go:** the `folder` source type (section `folders`, one `path` folder field). Lists without hidden files, rejects `..` paths as `invalid_path`, marks vault folders, writes through a hidden temp file renamed on `Close`. Implements `Writer` and `VaultStorage` (`VaultKey` is the vault's absolute path, the existing password key). A missing folder at `Connect` is `not_found`. *Why:* first real source on the new contract; it passes the shared suite.
+- **core/localfs/localfs.go:** the storage choice in `Open` moved into an exported `VFS(dir, ranges)` so the folder source picks local or network-cached storage the same way. `Open` behaves as before.
+- **core/source/source.go:** `Writer` doc says `Create` makes missing parent folders.
+- **Not checked:** the network cache (`folder.Default.Ranges`) is nil until the app wires it, so network mounts are read directly for now. No new errcode sentinels were needed.
