@@ -21,206 +21,20 @@ struct IntegrationTest {
             }
         }
 
-        // === Test 1: FolderSource ===
-        print("\n--- FolderSource Tests ---")
-
-        let plainDir = URL(fileURLWithPath: "/tmp/imagethat-test-plain")
-        let folderSource = FolderSource(rootURL: plainDir)
-
-        do {
-            let items = try await folderSource.listMedia()
-            check("listMedia returns items", items.count == 3, "got \(items.count)")
-            check("all items are images", items.allSatisfy { $0.mediaType == .image })
-            check("names are correct", Set(items.map(\.name)) == Set(["red.png", "green.png", "blue.png"]),
-                  "got \(items.map(\.name))")
-
-            // Test image loading
-            if let redItem = items.first(where: { $0.name == "red.png" }) {
-                let image = try await folderSource.loadImage(for: redItem)
-                check("loadImage returns NSImage", image.size.width > 0, "size=\(image.size)")
-
-                let thumb = try await folderSource.loadThumbnail(for: redItem, size: CGSize(width: 100, height: 100))
-                check("loadThumbnail returns NSImage", thumb.size.width > 0)
-            } else {
-                check("find red.png", false)
-            }
-        } catch {
-            check("FolderSource operations", false, error.localizedDescription)
-        }
-
-        // === Test 2: GocryptfsBridge ===
-        print("\n--- GocryptfsBridge Tests ---")
-
-        let vaultDir = URL(fileURLWithPath: "/tmp/imagethat-test/vault")
-
-        // Test wrong password
-        do {
-            _ = try GocryptfsBridge(vaultPath: vaultDir, password: "wrongpassword")
-            check("wrong password rejected", false, "should have thrown")
-        } catch let error as GocryptfsError {
-            check("wrong password rejected",
-                  error.errorDescription?.contains("Wrong") == true || "\(error)" == "wrongPassword",
-                  "got: \(error) / \(error.errorDescription ?? "nil")")
-        } catch {
-            check("wrong password rejected", false, "unexpected error: \(error)")
-        }
-
-        // Test correct password
-        do {
-            let bridge = try GocryptfsBridge(vaultPath: vaultDir, password: "testpass123")
-            check("vault opens with correct password", true)
-
-            // List directory
-            let entries = try bridge.listDirectory()
-            check("listDirectory returns entries", entries.count >= 2, "got \(entries.count)")
-
-            let names = Set(entries.map(\.name))
-            check("decrypted filenames correct",
-                  names.contains("test_image.png") && names.contains("hello.txt"),
-                  "got \(names)")
-
-            // Check file sizes
-            if let txtEntry = entries.first(where: { $0.name == "hello.txt" }) {
-                check("hello.txt size correct", txtEntry.size == 27, "got \(txtEntry.size)")
-            }
-
-            // Decrypt text file
-            let txtData = try bridge.decryptFile(path: "hello.txt")
-            let txtContent = String(data: txtData, encoding: .utf8) ?? ""
-            check("decrypt hello.txt content", txtContent == "Hello from encrypted vault\n",
-                  "got '\(txtContent)'")
-
-            // Decrypt image file
-            let imgData = try bridge.decryptFile(path: "test_image.png")
-            check("decrypt test_image.png non-empty", imgData.count > 0, "got \(imgData.count) bytes")
-
-            // Verify it's a valid PNG
-            let isPNG = imgData.count > 8 && imgData[0] == 0x89 && imgData[1] == 0x50 // \x89P
-            check("decrypted data is valid PNG", isPNG)
-
-            // Load as NSImage
-            let image = NSImage(data: imgData)
-            check("decrypted PNG loads as NSImage", image != nil && (image?.size.width ?? 0) > 0,
-                  "image=\(String(describing: image))")
-
-            // Test fileSize
-            let size = try bridge.fileSize(path: "hello.txt")
-            check("fileSize returns correct value", size == 27, "got \(size)")
-
-            // Test readRange
-            let rangeData = try bridge.readRange(path: "hello.txt", offset: 0, length: 5)
-            let rangeStr = String(data: rangeData, encoding: .utf8) ?? ""
-            check("readRange returns correct data", rangeStr == "Hello", "got '\(rangeStr)'")
-
-            // Test readRange with offset
-            let rangeData2 = try bridge.readRange(path: "hello.txt", offset: 6, length: 4)
-            let rangeStr2 = String(data: rangeData2, encoding: .utf8) ?? ""
-            check("readRange with offset", rangeStr2 == "from", "got '\(rangeStr2)'")
-
-        } catch {
-            check("GocryptfsBridge operations", false, error.localizedDescription)
-        }
-
-        // === Test 2b: streaming import never writes plaintext ===
-        print("\n--- Streaming Import Tests ---")
-
-        do {
-            let bridge = try GocryptfsBridge(vaultPath: vaultDir, password: "testpass123")
-            let vaultSource = VaultSource(bridge: bridge)
-
-            // A marker that cannot occur in ciphertext by accident.
-            var payload = Data()
-            for i in 0..<(3 * 1024 * 1024 + 123) { payload.append(UInt8((i * 7 + 3) & 0xff)) }
-            let marker = payload.subdata(in: 4096..<4160)
-
-            let chunks = AsyncThrowingStream<Data, Error> { continuation in
-                var offset = 0
-                while offset < payload.count {
-                    let end = min(offset + 256 * 1024, payload.count)
-                    continuation.yield(payload.subdata(in: offset..<end))
-                    offset = end
-                }
-                continuation.finish()
-            }
-            try await vaultSource.writeChunks(chunks, to: "imported.bin", totalSize: Int64(payload.count))
-
-            let back = try bridge.decryptFile(path: "imported.bin")
-            check("streamed import reads back", back == payload, "got \(back.count) bytes, want \(payload.count)")
-
-            var leaked: [String] = []
-            if let walker = FileManager.default.enumerator(at: vaultDir, includingPropertiesForKeys: [.isRegularFileKey]) {
-                for case let fileURL as URL in walker.allObjects {
-                    guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-                          let bytes = try? Data(contentsOf: fileURL) else { continue }
-                    if bytes.range(of: marker) != nil { leaked.append(fileURL.lastPathComponent) }
-                }
-            }
-            check("no plaintext in the vault directory after import", leaked.isEmpty, "found in \(leaked)")
-
-            // An import that fails part-way leaves no entry behind.
-            let failing = AsyncThrowingStream<Data, Error> { continuation in
-                continuation.yield(payload.subdata(in: 0..<70000))
-                continuation.finish(throwing: MediaError.failedToSaveImage("simulated source failure"))
-            }
-            do {
-                try await vaultSource.writeChunks(failing, to: "aborted.bin", totalSize: Int64(payload.count))
-                check("failed import throws", false)
-            } catch {
-                check("failed import throws", true)
-            }
-            let names = Set(try bridge.listDirectory().map(\.name))
-            check("aborted import leaves no entry", !names.contains("aborted.bin"), "got \(names)")
-
-            try bridge.deleteFile(path: "imported.bin")
-            check("imported file deleted", !(try bridge.listDirectory().map(\.name).contains("imported.bin")))
-        } catch {
-            check("streaming import", false, error.localizedDescription)
-        }
-
-        // === Test 3: VaultSource ===
-        print("\n--- VaultSource Tests ---")
-
-        do {
-            let bridge = try GocryptfsBridge(vaultPath: vaultDir, password: "testpass123")
-            let vaultSource = VaultSource(bridge: bridge)
-
-            let items = try await vaultSource.listMedia()
-            check("VaultSource lists media", items.count == 1, "got \(items.count) (only image, txt filtered)")
-
-            if let imgItem = items.first {
-                check("VaultSource item is test_image.png", imgItem.name == "test_image.png")
-
-                let image = try await vaultSource.loadImage(for: imgItem)
-                check("VaultSource loadImage works", image.size.width > 0)
-
-                let thumb = try await vaultSource.loadThumbnail(for: imgItem, size: CGSize(width: 50, height: 50))
-                check("VaultSource loadThumbnail works", thumb.size.width > 0)
-
-                let plainSize = try await vaultSource.fileSize(for: imgItem)
-                let existing = await vaultSource.existingFileSize(at: imgItem.url.path)
-                let missing = await vaultSource.existingFileSize(at: "not-there.png")
-                check("a vault reports the plaintext size of what is there", existing == plainSize,
-                      "got \(String(describing: existing)), want \(plainSize)")
-                check("a vault reports nothing for a missing file", missing == nil)
-            }
-        } catch {
-            check("VaultSource operations", false, error.localizedDescription)
-        }
-
-        // === Test 4: Large video over a slow drive ===
-        await SlowVideoTest.run { check($0, $1, $2) }
-
-        // === Test 5: Vaults on an imagethat-web server ===
-        await RemoteServerTest.run { check($0, $1, $2) }
-
-        // === Test 6: Copy batches ===
-        await TransferCenterTest.run { check($0, $1, $2) }
-
-        // === Test 7: GoSource over the Source bridge ===
+        // === Test 1: GoSource over the Source bridge (starts the manager) ===
         await GoSourceTest.run { check($0, $1, $2) }
 
-        // === Test 8: Add Source and the sidebar ===
+        // === Test 2: Add Source and the sidebar ===
         await SourceUITest.run(bridge: .shared) { check($0, $1, $2) }
+
+        // === Test 3: Copy batches ===
+        await TransferCenterTest.run { check($0, $1, $2) }
+
+        // === Test 4: Large video over a slow drive ===
+        await SlowVideoTest.run(bridge: .shared) { check($0, $1, $2) }
+
+        // === Test 5: Vaults on an imagethat-web server ===
+        await RemoteServerTest.run(bridge: .shared) { check($0, $1, $2) }
 
         // === Summary ===
         print("\n=== Results: \(passed) passed, \(failed) failed ===")
@@ -276,6 +90,8 @@ final class FakeKeychain: SourceSecretKeychain, @unchecked Sendable {
             masterKey = key
         }
     }
+
+    func deleteMasterKey() { lock.withLock { masterKey = nil } }
 
     func credential(forKey key: String) throws -> String? { lock.withLock { credentials[key] } }
 
@@ -356,7 +172,6 @@ enum GoSourceTest {
         await checkFolder(bridge: bridge, folderID: folderID, plain: plain, check: check)
         await checkVault(bridge: bridge, check: check)
         await checkCacheEvents(bridge: bridge, check: check)
-        await checkCacheJob(bridge: bridge, check: check)
         await SourceAdapterTest.run(bridge: bridge, check: check)
     }
 
@@ -577,6 +392,26 @@ enum GoSourceTest {
             check("a vault write reads back", back == marker, "got \(back.count)")
             try await vault.deleteItem(MediaItem(name: "gosource.bin", url: URL(string: "imagethat-source://\(vaultID)/gosource.bin")!, mediaType: .image))
 
+            let failing = AsyncThrowingStream<Data, Error> { continuation in
+                continuation.yield(marker)
+                continuation.finish(throwing: MediaError.failedToSaveImage("simulated"))
+            }
+            do {
+                try await vault.writeChunks(failing, to: "aborted.bin", totalSize: Int64(marker.count) * 2)
+                check("a failed vault write throws", false, "")
+            } catch {
+                check("a failed vault write throws", true, "")
+            }
+            let afterAbort = try await bridge.list(sourceID: vaultID, path: "").map(\.name)
+            check("a failed vault write leaves no entry", !afterAbort.contains("aborted.bin"), "got \(afterAbort)")
+
+            let imageSize = try await vault.fileSize(for: imageItem)
+            let existing = await vault.existingFileSize(at: imageItem.name)
+            let missing = await vault.existingFileSize(at: "not-there.png")
+            check("a vault reports the plaintext size of what is there", existing == imageSize && imageSize > 0,
+                  "got \(String(describing: existing)), want \(imageSize)")
+            check("a vault reports nothing for a missing file", missing == nil, "")
+
             await SourceAdapterTest.checkVaultVideo(bridge: bridge, vault: vault, vaultID: vaultID, vaultDir: vaultDir, check: check)
 
             try await bridge.lock(sourceID: vaultID)
@@ -622,84 +457,6 @@ enum GoSourceTest {
             check("a job cancelled by Go throws", false, "")
         } catch {
             check("a job cancelled by Go is a cancellation", error is CancellationError, "got \(error)")
-        }
-    }
-
-    /// A real job: a vault on a client-decrypt server keeps files on this Mac.
-    static func checkCacheJob(bridge: SourceBridge, check: Check) async {
-        let serverBin = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("webserver/bin/imagethat-web").path
-        let vaultDir = RemoteServerTest.fixtureDir.appendingPathComponent("rw")
-        guard FileManager.default.isExecutableFile(atPath: serverBin),
-              FileManager.default.fileExists(atPath: vaultDir.appendingPathComponent("gocryptfs.conf").path) else {
-            print("  SKIP: the cache job needs the server fixture from the remote tests")
-            return
-        }
-
-        let accessPassword = "gosource-access-123"
-        let server: Process
-        let baseURL: URL
-        do {
-            let hashFile = scratch.appendingPathComponent("access.hash")
-            try RemoteServerTest.hashPassword(serverBin, accessPassword).write(to: hashFile)
-            (server, baseURL) = try RemoteServerTest.startServer(serverBin, extra: [
-                "-mode", "client-decrypt", "-access-password-file", hashFile.path,
-            ])
-            let local = try GocryptfsBridge(vaultPath: vaultDir, password: RemoteServerTest.password)
-            try local.writeFile(path: "gosource-cache.bin", data: Data(repeating: 0x5a, count: 256 << 20))
-        } catch {
-            check("start a server for the cache job", false, "\(error)")
-            return
-        }
-        defer { server.terminate(); server.waitUntilExit() }
-
-        do {
-            let serverID = try await bridge.add(typeID: "server", values: [
-                "address": baseURL.absoluteString, "accessPassword": accessPassword,
-            ])
-            let vaults = try await bridge.list(sourceID: serverID, path: "")
-            guard let root = vaults.first(where: { $0.vaultRoot }) else {
-                check("the server lists its vault", false, "got \(vaults)")
-                return
-            }
-            let vaultID = try await bridge.unlock(sourceID: serverID, root: root.name, password: RemoteServerTest.password, save: false)
-            let source = await GoSource.make(sourceID: vaultID, name: root.name)
-            check("make resolves canCache", source.canCache, "")
-
-            let item = MediaItem(name: "gosource-cache.bin",
-                                 url: URL(string: "imagethat-source://\(vaultID)/gosource-cache.bin")!, mediaType: .video)
-
-            // Cancelled before it starts, so the job cannot get ahead of the cancel.
-            let cancelled = Task {
-                withUnsafeCurrentTask { $0?.cancel() }
-                try await source.cache(item) { _, _ in }
-            }
-            do {
-                try await cancelled.value
-                check("a cancelled cache throws", false, "")
-            } catch {
-                check("a cancelled cache throws CancellationError", error is CancellationError, "got \(error)")
-            }
-            let keptAfterCancel = await source.isCached(item)
-            check("a cancelled cache keeps nothing whole", !keptAfterCancel, "")
-
-            let reported = Reported()
-            try await source.cache(item) { done, total in reported.record(done, total) }
-            let cached = await source.isCached(item)
-            let ranges = await source.cachedRanges(for: item)
-            check("cache keeps the file", cached && ranges == [0.0...1.0], "cached=\(cached) ranges=\(ranges)")
-            // The total counts ciphertext, so it is a little over the plaintext size.
-            check("cache ends with full progress", reported.last.map { $0.0 == $0.1 && $0.1 > 256 << 20 } == true,
-                  "got \(String(describing: reported.last))")
-
-            await source.uncache(item)
-            let stillCached = await source.isCached(item)
-            check("uncache drops it", !stillCached, "")
-            _ = await source.prefetch(item)
-            let prefetched = await source.cachedRanges(for: item)
-            check("prefetch reads part of it", !prefetched.isEmpty, "got \(prefetched)")
-        } catch {
-            check("cache job", false, "\(error)")
         }
     }
 
@@ -784,6 +541,7 @@ enum SourceAdapterTest {
         checkVaultKeys(check)
         checkSecretFailures(check)
         checkSecretWrites(check)
+        checkForgetAll(check)
         checkLostMasterKeyFlag(check)
         checkPlaintextMode(check)
         checkConnectionCredentials(check)
@@ -905,6 +663,28 @@ enum SourceAdapterTest {
         check("secretDelete removes the key", secretDelete(host, "gdrive://2") == nil, "")
         let left = (try? store.loadAll(masterKey: created)) ?? [:]
         check("only that key goes", left == ["/a/vault": "first"], "got \(left.keys)")
+    }
+
+    /// Settings' Forget All goes through the host's secrets, so the master key
+    /// they hold for the session is dropped with the one in the Keychain.
+    static func checkForgetAll(_ check: Check) {
+        let store = makeStore("forget")
+        let keychain = FakeKeychain()
+        let secrets = SourceSecrets(passwords: store, keychain: keychain)
+        let host = SourceHostAdapter.make(secrets: secrets)
+        check("a password is saved before Forget All", secretSet(host, "/a/vault", "first") == nil, "")
+        check("and read back, holding the master key", secretGet(host, "/a/vault").value == "first", "")
+
+        secrets.forgetAll()
+        check("Forget All removes the saved passwords", !store.hasPasswords, "")
+        check("Forget All removes the master key", keychain.storedMasterKey == nil, "")
+
+        // A key that appears afterwards is read, not the one held before.
+        let newKey = Data(repeating: 4, count: 32)
+        keychain.setMasterKey(newKey)
+        try? store.save(password: "second", forVault: "/b/vault", masterKey: newKey)
+        check("after Forget All the new master key is used", secretGet(host, "/b/vault").value == "second",
+              "got \(String(describing: secretGet(host, "/b/vault")))")
     }
 
     /// `hasMasterKey` is only a flag in the settings file, so a saved key and
@@ -1406,7 +1186,7 @@ enum SourceUITest {
             var prompted = await wait { state.showVaultUnlock }
             check("a vault with no saved password asks for it", prompted, "error \(state.errorMessage ?? "none")")
             check("the silent try shows no error", state.errorMessage == nil, "got \(state.errorMessage ?? "")")
-            check("the prompt names the vault", state.pendingVaultDisplayName == "rootvault", "got \(state.pendingVaultDisplayName ?? "nil")")
+            check("the prompt names the vault", state.pendingSourceUnlock?.name == "rootvault", "got \(state.pendingSourceUnlock?.name ?? "nil")")
             check("nothing is listed while it is locked", go?.sourceID == shownBefore, "")
             let vaultRow = row(vaultFolder.path)
             check("a vault folder's row is locked", vaultRow?.status == .locked, "got \(String(describing: vaultRow?.status))")

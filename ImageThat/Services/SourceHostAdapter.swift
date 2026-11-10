@@ -6,6 +6,7 @@ public protocol SourceSecretKeychain: AnyObject, Sendable {
     func hasMasterKey() -> Bool
     func getMasterKey() throws -> Data?
     func saveMasterKey(_ key: Data) throws
+    func deleteMasterKey()
     func credential(forKey key: String) throws -> String?
     func saveCredential(_ value: String, forKey key: String) throws
     func deleteCredential(forKey key: String) throws
@@ -28,11 +29,14 @@ enum SourceSecretsError: LocalizedError {
 /// Methods run on Go's threads and may wait on Touch ID. Vault password calls
 /// run one at a time, so concurrent callers get one prompt and one write.
 public final class SourceSecrets: @unchecked Sendable {
+    /// The app's, which `SourceHostAdapter.make()` hands to Go.
+    public static let shared = SourceSecrets()
+
     private let passwords: PasswordStore
     private let keychain: any SourceSecretKeychain
 
     private let lock = NSLock()
-    /// Held for the session once Touch ID has given it up, as `AppState` does.
+    /// Held for the session once Touch ID has given it up.
     private var masterKey: Data?
 
     public init(passwords: PasswordStore = .shared, keychain: any SourceSecretKeychain = KeychainManager.shared) {
@@ -96,6 +100,16 @@ public final class SourceSecrets: @unchecked Sendable {
         }
     }
 
+    /// Settings' Forget All: every saved vault password and the master key,
+    /// including the one held for the session, so the next save makes a new key.
+    public func forgetAll() {
+        lock.withLock {
+            passwords.deleteAll()
+            keychain.deleteMasterKey()
+            masterKey = nil
+        }
+    }
+
     /// The master key, asking for Touch ID the first time; nil if there is none.
     private func existingMasterKey() throws -> Data? {
         guard keychain.hasMasterKey() else {
@@ -138,7 +152,7 @@ public final class SourceSecrets: @unchecked Sendable {
 public enum SourceHostAdapter {
     /// The host is passed to `SourceManagerInit` once and lives for the rest of
     /// the app, so `secrets` is retained for good.
-    public static func make(secrets: SourceSecrets = SourceSecrets()) -> SourceHost {
+    public static func make(secrets: SourceSecrets = .shared) -> SourceHost {
         SourceHost(
             ctx: Unmanaged.passRetained(secrets).toOpaque(),
             secretGet: { ctx, key in

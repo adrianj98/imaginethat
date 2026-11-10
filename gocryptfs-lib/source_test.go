@@ -254,7 +254,7 @@ func TestSourceWithoutCacherIsUnsupported(t *testing.T) {
 
 func TestSourceVaultOnLocalFolderCannotCache(t *testing.T) {
 	startManager(t)
-	_, vaultDir := openCopy(t)
+	vaultDir := copyFixture(t)
 	id := addFolder(t, filepath.Dir(vaultDir))
 	var vid string
 	jok(t, tSourceUnlock(id, filepath.Base(vaultDir), fixturePassword, false), &vid)
@@ -352,7 +352,7 @@ func tRestartManager(t *testing.T, dir string) {
 
 func TestSourceVaultUnlockAndSavedPassword(t *testing.T) {
 	startManager(t)
-	_, vaultDir := openCopy(t)
+	vaultDir := copyFixture(t)
 	id := addFolder(t, filepath.Dir(vaultDir))
 	root := filepath.Base(vaultDir)
 

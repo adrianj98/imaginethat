@@ -1,16 +1,14 @@
 import Foundation
 import AVFoundation
-import Darwin
-import CLibGocryptfs
 import ImageThatCore
 
 // Large-video playback from a gocryptfs vault on a slow network drive.
 //
-// A real NAS mount can't be faked portably, so the vault is served to the Go
-// library through its VFS callbacks (the same hook Drive vaults use) by a
-// SlowDrive that charges latency and bandwidth on every read. Everything above
-// that — GocryptfsReadRange, EncryptedResourceLoader, AVFoundation — is the
-// app's real code path.
+// The vault is opened through the Go source layer (a folder source and the
+// vault in it), and every read the player makes goes through a SlowLink that
+// charges latency and bandwidth on top. Everything else is the app's real
+// path: GoSource.rangeReader (SourceReadAt), EncryptedResourceLoader and
+// AVFoundation. `make slow-video-test` models the link below the vault layer.
 //
 // The video is written with ffmpeg's default layout, moov atom at the end, so
 // AVFoundation has to reach the tail of the file before it can play anything:
@@ -30,7 +28,7 @@ enum SlowVideoTest {
     /// Bound for each AVFoundation step. Generous, but a hang still fails.
     static let stepTimeout: TimeInterval = 90
 
-    static func run(check: (String, Bool, String) -> Void) async {
+    static func run(bridge: SourceBridge, check: (String, Bool, String) -> Void) async {
         print("\n--- Slow Drive Large Video Tests ---")
 
         let env = ProcessInfo.processInfo.environment
@@ -47,29 +45,38 @@ enum SlowVideoTest {
         let latency = (Double(env["IMAGETHAT_SLOW_LATENCY_MS"] ?? "") ?? 2) / 1000
         let bytesPerSecond = (Double(env["IMAGETHAT_SLOW_MBPS"] ?? "") ?? 10) * 1_048_576
 
-        let plainURL: URL
+        let plainURL = fixtureDir.appendingPathComponent("plain/\(videoName)")
+        let folderID: String
+        let vault: GoSource
+        let video: MediaItem
         do {
-            plainURL = try prepareFixture(seconds: seconds, ffmpeg: ffmpeg, gocryptfs: gocryptfs)
+            let fresh = try prepareFixture(seconds: seconds, ffmpeg: ffmpeg, gocryptfs: gocryptfs)
+            folderID = try await bridge.add(typeID: "folder", values: ["path": fixtureDir.path])
+            let vaultID = try await bridge.unlock(sourceID: folderID, root: "vault", password: password, save: false)
+            vault = await GoSource.make(sourceID: vaultID, name: "vault", isVault: true)
+            if fresh {
+                try await vault.writeChunks(fileChunks(plainURL), to: videoName, totalSize: size(of: plainURL))
+                FileManager.default.createFile(atPath: marker(seconds).path, contents: nil)
+            }
+            guard let item = try await vault.listMedia().first(where: { $0.name == videoName }) else {
+                check("open the vault through Go", false, "\(videoName) missing")
+                return
+            }
+            video = item
         } catch {
-            check("build large video fixture", false, "\(error)")
+            check("open the vault through Go", false, "\(error)")
             return
         }
+        check("open the vault through Go", true, "")
 
-        let drive = SlowDrive(root: fixtureDir.appendingPathComponent("vault"),
-                              latency: latency, bytesPerSecond: bytesPerSecond)
-        let reader: SlowVaultReader
-        do {
-            reader = try SlowVaultReader(drive: drive, password: password)
-        } catch {
-            check("open vault over slow drive", false, "\(error)")
-            return
-        }
-        check("open vault over slow drive", true, "")
+        let link = SlowLink(latency: latency, bytesPerSecond: bytesPerSecond)
+        func slowReader() -> SlowReader { SlowReader(base: vault.rangeReader(for: video), link: link) }
 
-        let plainSize = (try? FileManager.default.attributesOfItem(atPath: plainURL.path)[.size] as? Int64) ?? 0
-        let size = (try? reader.fileSize(path: videoName)) ?? -1
-        check("fileSize over slow drive matches plaintext", size == plainSize && size > 0,
-              "got \(size), want \(plainSize)")
+        let plainSize = size(of: plainURL)
+        let reader = slowReader()
+        let fileSize = (try? reader.fileSize(path: videoName)) ?? -1
+        check("fileSize over slow drive matches plaintext", fileSize == plainSize && fileSize > 0,
+              "got \(fileSize), want \(plainSize)")
         print("  info: \(plainSize / 1_048_576) MB video, \(Int(latency * 1000)) ms/read, \(Int(bytesPerSecond / 1_048_576)) MB/s")
 
         // Byte-exact reads at the places AVFoundation goes: the head, the moov
@@ -93,9 +100,9 @@ enum SlowVideoTest {
         }
 
         // Metadata: the moov is at the end of a large file.
-        drive.resetCounters()
-        let loader = EncryptedResourceLoader(bridge: reader, relativePath: videoName)
-        let asset = makeAsset(loader: loader, label: "slowvideo.meta")
+        link.resetCounters()
+        let loader = EncryptedResourceLoader(bridge: slowReader(), relativePath: videoName, contentType: video.contentType)
+        let asset = makeAsset(loader: loader, url: video.url, label: "slowvideo.meta")
         let start = Date()
         let duration: CMTime? = try? await withTimeout(stepTimeout) { try await asset.load(.duration) }
         let dSeconds = duration.map(CMTimeGetSeconds) ?? 0
@@ -103,43 +110,46 @@ enum SlowVideoTest {
               "got \(dSeconds)s after \(elapsed(start))")
         let tracks = (try? await withTimeout(stepTimeout) { try await asset.loadTracks(withMediaType: .video) }) ?? []
         check("finds the video track", tracks.count == 1, "got \(tracks.count)")
-        print("  info: metadata in \(elapsed(start)), \(drive.bytesRead / 1024) KB pulled from drive")
+        print("  info: metadata in \(elapsed(start)), \(link.bytesRead / 1024) KB pulled from drive")
 
         // Frames at the start and near the end — the app's thumbnail path, and
         // a seek that only works if Range reads land deep in the file.
         for at in [1.0, Double(seconds) - 2] {
             let t0 = Date()
-            let ok = await frame(at: at, loader: EncryptedResourceLoader(bridge: reader, relativePath: videoName))
+            let frameLoader = EncryptedResourceLoader(bridge: slowReader(), relativePath: videoName, contentType: video.contentType)
+            let ok = await frame(at: at, loader: frameLoader, url: video.url)
             check("extracts frame at \(Int(at))s", ok, "after \(elapsed(t0))")
         }
 
         // Reading a large file must not mean downloading it.
-        let pulled = drive.bytesRead
+        let pulled = link.bytesRead
         check("metadata + 2 frames read under a third of the file",
               pulled < plainSize / 3,
               "pulled \(pulled / 1_048_576) of \(plainSize / 1_048_576) MB")
 
-        await playback(reader: reader, drive: drive, seconds: seconds, check: check)
+        let playLoader = EncryptedResourceLoader(bridge: slowReader(), relativePath: videoName, contentType: video.contentType)
+        await playback(loader: playLoader, url: video.url, seconds: seconds, check: check)
 
         // Closing the video must stop the reads; on a metered or shared link a
         // leaked to-EOF read would keep pulling the rest of the file. By now
         // the player, item and loader are released, as VideoPlayerView does
         // in onDisappear.
         try? await Task.sleep(for: .seconds(2))
-        let settled = drive.bytesRead
+        let settled = link.bytesRead
         try? await Task.sleep(for: .seconds(3))
-        let leaked = drive.bytesRead - settled
+        let leaked = link.bytesRead - settled
         check("reads stop after player is closed", leaked < 1_048_576,
               "\(leaked / 1024) KB read after close")
+
+        try? await bridge.remove(sourceID: folderID)
     }
 
     // MARK: - Playback
 
     @MainActor
-    static func playback(reader: SlowVaultReader, drive: SlowDrive, seconds: Int,
+    static func playback(loader: EncryptedResourceLoader, url: URL, seconds: Int,
                          check: (String, Bool, String) -> Void) async {
-        let loader = EncryptedResourceLoader(bridge: reader, relativePath: videoName)
-        let item = AVPlayerItem(asset: makeAsset(loader: loader, label: "slowvideo.play"))
+        let item = AVPlayerItem(asset: makeAsset(loader: loader, url: url, label: "slowvideo.play"))
         let player = AVPlayer(playerItem: item)
         player.isMuted = true
 
@@ -171,19 +181,15 @@ enum SlowVideoTest {
 
     // MARK: - Helpers
 
-    static func makeAsset(loader: EncryptedResourceLoader, label: String) -> AVURLAsset {
-        // Same URL shape as VaultSource.createPlayerItem.
-        var components = URLComponents()
-        components.scheme = "imagethat-encrypted"
-        components.host = "vault"
-        components.path = "/\(videoName)"
-        let asset = AVURLAsset(url: components.url!)
+    /// As `GoSource.createPlayerItem` builds it, over the item's own URL.
+    static func makeAsset(loader: EncryptedResourceLoader, url: URL, label: String) -> AVURLAsset {
+        let asset = AVURLAsset(url: url)
         asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: label))
         return asset
     }
 
-    static func frame(at seconds: Double, loader: EncryptedResourceLoader) async -> Bool {
-        let asset = makeAsset(loader: loader, label: "slowvideo.frame")
+    static func frame(at seconds: Double, loader: EncryptedResourceLoader, url: URL) async -> Bool {
+        let asset = makeAsset(loader: loader, url: url, label: "slowvideo.frame")
         let generator = AVAssetImageGenerator(asset: asset)
         generator.maximumSize = CGSize(width: 320, height: 320)
         let time = CMTime(seconds: seconds, preferredTimescale: 600)
@@ -191,14 +197,18 @@ enum SlowVideoTest {
         return image.map { $0.width > 0 } ?? false
     }
 
-    /// Generates the video and encrypts it into a fresh vault once; later runs
-    /// reuse it while the parameters match.
-    static func prepareFixture(seconds: Int, ffmpeg: String, gocryptfs: String) throws -> URL {
+    static func marker(_ seconds: Int) -> URL {
+        fixtureDir.appendingPathComponent("fixture-\(seconds)s.ok")
+    }
+
+    /// Generates the video and an empty vault once; later runs reuse them
+    /// while the parameters match. True when the video still has to be
+    /// written into the vault, which the caller does through Go.
+    static func prepareFixture(seconds: Int, ffmpeg: String, gocryptfs: String) throws -> Bool {
         let fm = FileManager.default
         let plain = fixtureDir.appendingPathComponent("plain/\(videoName)")
         let vault = fixtureDir.appendingPathComponent("vault")
-        let marker = fixtureDir.appendingPathComponent("fixture-\(seconds)s.ok")
-        if fm.fileExists(atPath: marker.path) { return plain }
+        if fm.fileExists(atPath: marker(seconds).path) { return false }
 
         print("  info: building \(seconds)s fixture in \(fixtureDir.path) ...")
         try? fm.removeItem(at: fixtureDir)
@@ -214,12 +224,27 @@ enum SlowVideoTest {
                           "-c:v", "libx264", "-preset", "ultrafast", "-crf", "10", "-g", "30",
                           "-pix_fmt", "yuv420p", plain.path])
         try exec(gocryptfs, ["-init", "-q", "-scryptn", "10", "-extpass", "echo \(password)", vault.path])
+        return true
+    }
 
-        let bridge = try GocryptfsBridge(vaultPath: vault, password: password)
-        try bridge.writeFile(path: videoName, data: try Data(contentsOf: plain))
+    static func size(of url: URL) -> Int64 {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int64) ?? 0
+    }
 
-        fm.createFile(atPath: marker.path, contents: nil)
-        return plain
+    /// A file on disk in 1 MB chunks, for a test write.
+    static func fileChunks(_ url: URL) -> AsyncThrowingStream<Data, Error> {
+        AsyncThrowingStream { continuation in
+            do {
+                let handle = try FileHandle(forReadingFrom: url)
+                defer { try? handle.close() }
+                while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
+                    continuation.yield(chunk)
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
     }
 
     static func exec(_ tool: String, _ args: [String]) throws {
@@ -271,38 +296,18 @@ enum SlowVideoTest {
     }
 }
 
-// MARK: - Simulated network drive
+// MARK: - Simulated network link
 
-private let slowReadAtFn: VFSReadAtFn = { ctx, path, offset, length, buf, bufSize in
-    guard let ctx, let path, let buf else { return -1 }
-    let drive = Unmanaged<SlowDrive>.fromOpaque(ctx).takeUnretainedValue()
-    return drive.readAt(String(cString: path), offset: offset, length: min(length, bufSize), into: buf)
-}
-
-private let slowFileSizeFn: VFSFileSizeFn = { ctx, path in
-    guard let ctx, let path else { return -1 }
-    let drive = Unmanaged<SlowDrive>.fromOpaque(ctx).takeUnretainedValue()
-    return drive.size(of: String(cString: path)) ?? -1
-}
-
-private let slowListDirFn: VFSListDirFn = { ctx, path in
-    guard let ctx, let path else { return ListResult(entries: nil, count: 0, error: nil) }
-    let drive = Unmanaged<SlowDrive>.fromOpaque(ctx).takeUnretainedValue()
-    return drive.listDir(String(cString: path))
-}
-
-/// Serves a local cipher directory as if it were across a slow link: every
-/// read sleeps for a round trip plus the transfer time at the given bandwidth.
-final class SlowDrive: @unchecked Sendable {
-    let root: URL
+/// Charges every read a round trip plus the transfer time at the given
+/// bandwidth, and counts the bytes.
+final class SlowLink: @unchecked Sendable {
     let latency: TimeInterval
     let bytesPerSecond: Double
 
     private let lock = NSLock()
     private var _bytesRead: Int64 = 0
 
-    init(root: URL, latency: TimeInterval, bytesPerSecond: Double) {
-        self.root = root
+    init(latency: TimeInterval, bytesPerSecond: Double) {
         self.latency = latency
         self.bytesPerSecond = bytesPerSecond
     }
@@ -316,82 +321,30 @@ final class SlowDrive: @unchecked Sendable {
         lock.lock(); _bytesRead = 0; lock.unlock()
     }
 
-    func url(_ path: String) -> URL {
-        path.isEmpty ? root : root.appendingPathComponent(path)
-    }
-
-    func readAt(_ path: String, offset: Int64, length: Int64, into buf: UnsafeMutablePointer<UInt8>) -> Int64 {
-        let fd = open(url(path).path, O_RDONLY)
-        guard fd >= 0 else { return -1 }
-        defer { close(fd) }
-        let n = pread(fd, buf, Int(length), off_t(offset))
-        guard n >= 0 else { return -1 }
+    func charge(_ n: Int) {
         Thread.sleep(forTimeInterval: latency + Double(n) / bytesPerSecond)
         lock.lock(); _bytesRead += Int64(n); lock.unlock()
-        return Int64(n)
-    }
-
-    func size(of path: String) -> Int64? {
-        (try? FileManager.default.attributesOfItem(atPath: url(path).path)[.size] as? Int64) ?? nil
-    }
-
-    func listDir(_ path: String) -> ListResult {
-        Thread.sleep(forTimeInterval: latency)
-        let dir = url(path)
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path), !names.isEmpty else {
-            return ListResult(entries: nil, count: 0, error: nil)
-        }
-        let entries = malloc(MemoryLayout<DirEntry>.stride * names.count)!.bindMemory(to: DirEntry.self, capacity: names.count)
-        for (i, name) in names.enumerated() {
-            var isDir: ObjCBool = false
-            FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path, isDirectory: &isDir)
-            let childPath = path.isEmpty ? name : "\(path)/\(name)"
-            entries[i] = DirEntry(name: strdup(name), is_dir: isDir.boolValue ? 1 : 0,
-                                  size: isDir.boolValue ? 0 : (size(of: childPath) ?? 0))
-        }
-        return ListResult(entries: entries, count: Int32(names.count), error: nil)
     }
 }
 
-/// A gocryptfs session whose ciphertext comes from a SlowDrive.
-final class SlowVaultReader: EncryptedRangeReading, @unchecked Sendable {
-    private let sessionID: Int32
-    // Retained for the session's lifetime: the C callbacks hold it unretained.
-    let drive: SlowDrive
+/// A GoSource file reader behind a SlowLink.
+final class SlowReader: EncryptedRangeReading, @unchecked Sendable {
+    private let base: any EncryptedRangeReading
+    private let link: SlowLink
 
-    init(drive: SlowDrive, password: String) throws {
-        self.drive = drive
-        let config = try Data(contentsOf: drive.url("gocryptfs.conf"))
-        let ctx = Unmanaged.passUnretained(drive).toOpaque()
-        let id: Int32 = config.withUnsafeBytes { configPtr in
-            password.withCString { passPtr in
-                GocryptfsOpenVFS(
-                    UnsafeMutablePointer(mutating: configPtr.bindMemory(to: Int8.self).baseAddress!),
-                    Int32(config.count),
-                    UnsafeMutablePointer(mutating: passPtr),
-                    slowReadAtFn, slowFileSizeFn, slowListDirFn, ctx)
-            }
-        }
-        guard id > 0 else { throw GocryptfsError.cryptoError }
-        sessionID = id
+    init(base: any EncryptedRangeReading, link: SlowLink) {
+        self.base = base
+        self.link = link
     }
 
-    deinit { GocryptfsClose(sessionID) }
-
     func readRange(path: String, offset: Int64, length: Int32) throws -> Data {
-        var buffer = Data(count: Int(length))
-        let n: Int32 = buffer.withUnsafeMutableBytes { bufPtr in
-            path.withCString { pathPtr in
-                GocryptfsReadRange(sessionID, UnsafeMutablePointer(mutating: pathPtr), offset, length, bufPtr.baseAddress!)
-            }
-        }
-        guard n >= 0 else { throw GocryptfsError.decryptFailed("readRange failed at offset=\(offset)") }
-        return buffer.prefix(Int(n))
+        let data = try base.readRange(path: path, offset: offset, length: length)
+        link.charge(data.count)
+        return data
     }
 
     func fileSize(path: String) throws -> Int64 {
-        let size = path.withCString { GocryptfsFileSize(sessionID, UnsafeMutablePointer(mutating: $0)) }
-        guard size >= 0 else { throw GocryptfsError.decryptFailed("fileSize failed") }
-        return size
+        link.charge(0)
+        return try base.fileSize(path: path)
     }
 }

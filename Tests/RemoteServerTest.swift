@@ -3,20 +3,23 @@ import AppKit
 import AVFoundation
 import ImageThatCore
 
-// RemoteVaultSource against a real imagethat-web server (webserver/ in this
-// repo): browse, stream, and every write the app makes, end to end.
+// Vaults on a real imagethat-web server (webserver/ in this repo) through the
+// Go `server` source and GoSource: browse, stream, every write the app makes,
+// and offline caching, end to end, in both server modes.
 //
 // Needs webserver/bin/imagethat-web (make web-build), gocryptfs and ffmpeg.
 // IMAGETHAT_SKIP_REMOTE=1 skips the section.
 
 enum RemoteServerTest {
+    typealias Check = (String, Bool, String) -> Void
+
     static let fixtureDir = URL(fileURLWithPath: "/tmp/imagethat-test-server")
     static let videoFixture = URL(fileURLWithPath: "/tmp/imagethat-test-remote-video.mp4")
     static let password = "remotepass123"
     /// Short, so the test can watch the server expire the session.
     static let idleTimeout = 3
 
-    static func run(check: (String, Bool, String) -> Void) async {
+    static func run(bridge: SourceBridge, check: Check) async {
         print("\n--- Remote Server (imagethat-web) Tests ---")
 
         let env = ProcessInfo.processInfo.environment
@@ -56,44 +59,30 @@ enum RemoteServerTest {
         defer { server.terminate(); server.waitUntilExit() }
         check("start imagethat-web", true, "")
 
-        let client = RemoteServerClient(baseURL: baseURL)
-
-        let normalized = [
-            AppState.normalizeServerURL("nas.local:8347"),
-            AppState.normalizeServerURL("localhost:8347/"),
-            AppState.normalizeServerURL(" http://10.0.0.5:8347 "),
-            AppState.normalizeServerURL("ftp://x"),
-        ]
-        check("server address normalization",
-              normalized == ["https://nas.local:8347", "http://localhost:8347", "http://10.0.0.5:8347", nil],
-              "got \(normalized)")
-
         // Vault discovery and unlock.
-        guard let vault = try? await client.listVaults().first else {
-            check("lists the vault", false, "no vaults")
+        let serverID: String
+        do {
+            serverID = try await bridge.add(typeID: "server", values: ["address": baseURL.absoluteString])
+            let vaults = try await bridge.list(sourceID: serverID, path: "")
+            check("lists the vault, locked", vaults.map(\.name) == ["rw"] && vaults.first?.vaultRoot == true,
+                  "got \(vaults)")
+        } catch {
+            check("connect to the server", false, "\(error)")
             return
         }
-        check("lists the vault, locked", vault.name == "rw" && !vault.unlocked, "got \(vault)")
-
-        do {
-            try await client.unlock(vaultID: vault.id, password: "nope")
-            check("wrong password rejected", false, "unlock succeeded")
-        } catch RemoteServerError.wrongPassword {
-            check("wrong password rejected", true, "")
-        } catch {
-            check("wrong password rejected", false, "\(error)")
+        await GoSourceTest.expectError("wrong password rejected", code: "wrong_password", check) {
+            _ = try await bridge.unlock(sourceID: serverID, root: "rw", password: "nope", save: false)
         }
-
+        let vaultID: String
         do {
-            try await client.unlock(vaultID: vault.id, password: password)
+            vaultID = try await bridge.unlock(sourceID: serverID, root: "rw", password: password, save: false)
             check("unlock with password", true, "")
         } catch {
             check("unlock with password", false, "\(error)")
             return
         }
 
-        let root = RemoteVaultSource(client: client, vaultID: vault.id, vaultName: vault.name)
-
+        let root = await GoSource.make(sourceID: vaultID, name: "rw", isVault: true)
         do {
             try await root.createDirectory(named: "Photos")
             let dirs = try await root.listSubdirectories()
@@ -101,7 +90,7 @@ enum RemoteServerTest {
 
             // Images: upload (streamed), list, load, thumbnail. The name has a
             // '+' and a space to catch query-string encoding slips.
-            let photos = root.source(at: "Photos") as! RemoteVaultSource
+            let photos = root.source(at: "Photos") as! GoSource
             let png = makePNG(width: 640, height: 480, red: true)
             let name = "a+b c.png"
             try await photos.writeChunks(chunked(png), to: "Photos/\(name)", totalSize: Int64(png.count))
@@ -112,7 +101,7 @@ enum RemoteServerTest {
             let loaded = try await photos.loadImage(for: image)
             check("loadImage", loaded.size.width == 640, "size=\(loaded.size)")
             let thumb = try await photos.loadThumbnail(for: image, size: CGSize(width: 100, height: 100))
-            check("loadThumbnail (server JPEG)", thumb.size.width > 0 && thumb.size.width <= 200, "size=\(thumb.size)")
+            check("loadThumbnail", thumb.size.width > 0 && thumb.size.width <= 200, "size=\(thumb.size)")
             let size = try await photos.fileSize(for: image)
             check("fileSize", size == Int64(png.count), "got \(size), want \(png.count)")
             let existing = await photos.existingFileSize(at: "Photos/\(name)")
@@ -142,11 +131,9 @@ enum RemoteServerTest {
 
             // Video: streamed upload of a large file, byte-exact range reads,
             // playback with a seek, thumbnail.
-            let videoSize = ((try FileManager.default.attributesOfItem(atPath: videoFixture.path)[.size]) as? Int64) ?? 0
-            let local = FolderSource(rootURL: videoFixture.deletingLastPathComponent())
+            let videoSize = SlowVideoTest.size(of: videoFixture)
             let t0 = Date()
-            try await root.writeChunks(local.readChunks(for: MediaItem(url: videoFixture), chunkSize: 1_048_576),
-                                       to: "clip.mp4", totalSize: videoSize)
+            try await root.writeChunks(SlowVideoTest.fileChunks(videoFixture), to: "clip.mp4", totalSize: videoSize)
             guard let video = try await root.listMedia().first(where: { $0.name == "clip.mp4" }) else {
                 check("upload large video", false, "clip.mp4 missing")
                 return
@@ -156,26 +143,16 @@ enum RemoteServerTest {
                   "\(remoteSize) vs \(videoSize) bytes, \(SlowVideoTest.elapsed(t0))")
             print("  info: \(videoSize / 1_048_576) MB uploaded in \(SlowVideoTest.elapsed(t0))")
 
-            let reader = RemoteRangeReader(client: client, vaultID: vault.id)
-            let fh = try FileHandle(forReadingFrom: videoFixture)
-            defer { try? fh.close() }
-            var mismatches: [Int64] = []
-            for off in [0, 4089, videoSize / 2, videoSize - 100_000, videoSize - 10] {
-                let len = Int32(min(262_144, videoSize - off))
-                let got = try reader.readRange(path: "clip.mp4", offset: off, length: len)
-                try fh.seek(toOffset: UInt64(off))
-                if got != fh.readData(ofLength: Int(len)) { mismatches.append(off) }
-            }
-            let pastEnd = try reader.readRange(path: "clip.mp4", offset: videoSize + 10, length: 100)
-            check("range reads byte-exact, empty past EOF", mismatches.isEmpty && pastEnd.isEmpty,
-                  "mismatch at \(mismatches), pastEnd=\(pastEnd.count)")
+            let mismatches = try rangeMismatches(root.rangeReader(for: video), path: video.name,
+                                                 offsets: [0, 4089, videoSize / 2, videoSize - 100_000, videoSize - 10])
+            check("range reads byte-exact", mismatches.isEmpty, "mismatch at \(mismatches)")
 
             await playback(try root.createPlayerItem(for: video), check: check)
 
             let vthumb = try? await root.loadThumbnail(for: video, size: CGSize(width: 160, height: 160))
             check("video thumbnail", (vthumb?.size.width ?? 0) > 0, "")
 
-            // The server locks idle sessions; the client must re-unlock.
+            // The server locks idle sessions; the source must unlock again.
             try await Task.sleep(for: .seconds(idleTimeout + 2))
             let afterIdle = try await root.listMedia().map(\.name)
             check("re-unlocks after server idle timeout", afterIdle.contains("clip.mp4"), "got \(afterIdle)")
@@ -183,23 +160,20 @@ enum RemoteServerTest {
             try await photos.deleteCurrentDirectory()
             check("deleteCurrentDirectory", try await root.listSubdirectories().isEmpty, "")
 
-            try await client.lock(vaultID: vault.id)
-            do {
-                _ = try await root.listMedia()
-                check("lock forgets the vault", false, "list still works")
-            } catch RemoteServerError.http(let status, _) {
-                check("lock forgets the vault", status == 401, "status \(status)")
-            }
+            try await bridge.lock(sourceID: vaultID)
+            let afterLock = try? await root.listMedia()
+            check("lock forgets the vault", afterLock == nil, "list still works")
         } catch {
             check("remote vault operations", false, "\(error)")
         }
+        try? await bridge.remove(sourceID: serverID)
 
-        await runClientDecrypt(serverBin, check: check)
+        await runClientDecrypt(bridge: bridge, serverBin, check: check)
     }
 
-    /// The same vault served in client-decrypt mode: the client logs in with
+    /// The same vault served in client-decrypt mode: the source logs in with
     /// the server's access password and decrypts here, through the Go library.
-    static func runClientDecrypt(_ serverBin: String, check: (String, Bool, String) -> Void) async {
+    static func runClientDecrypt(bridge: SourceBridge, _ serverBin: String, check: Check) async {
         print("  -- client-decrypt mode --")
         let accessPassword = "server-access-123"
         let server: Process
@@ -216,59 +190,41 @@ enum RemoteServerTest {
         }
         defer { server.terminate(); server.waitUntilExit() }
 
-        let client = RemoteServerClient(baseURL: baseURL)
+        let address = baseURL.absoluteString
+        await GoSourceTest.expectError("a client-decrypt server needs the access password", code: "wrong_access_password", check) {
+            _ = try await bridge.add(typeID: "server", values: ["address": address])
+        }
+        await GoSourceTest.expectError("wrong access password rejected", code: "wrong_access_password", check) {
+            _ = try await bridge.add(typeID: "server", values: ["address": address, "accessPassword": "nope"])
+        }
+
+        let serverID: String
         do {
-            let mode = try await client.serverMode()
-            check("reports client-decrypt mode", mode == .clientDecrypt, "got \(mode)")
+            serverID = try await bridge.add(typeID: "server", values: ["address": address, "accessPassword": accessPassword])
+            let vaults = try await bridge.list(sourceID: serverID, path: "")
+            check("lists the vault after login", vaults.map(\.name) == ["rw"] && vaults.first?.vaultRoot == true,
+                  "got \(vaults)")
+        } catch {
+            check("connect with the access password", false, "\(error)")
+            return
+        }
+        await GoSourceTest.expectError("wrong vault password rejected locally", code: "wrong_password", check) {
+            _ = try await bridge.unlock(sourceID: serverID, root: "rw", password: "nope", save: false)
+        }
 
-            do {
-                _ = try await client.listVaults()
-                check("vaults need the access password", false, "listed without login")
-            } catch RemoteServerError.accessPasswordRequired {
-                check("vaults need the access password", true, "")
-            }
-            do {
-                try await client.login(accessPassword: "nope")
-                check("wrong access password rejected", false, "login succeeded")
-            } catch RemoteServerError.wrongAccessPassword {
-                check("wrong access password rejected", true, "")
-            }
-            try await client.login(accessPassword: accessPassword)
-            guard let vault = try await client.listVaults().first else {
-                check("lists the vault after login", false, "no vaults")
-                return
-            }
-            check("lists the vault after login", vault.name == "rw" && !vault.unlocked, "got \(vault)")
-
-            do {
-                try await client.unlock(vaultID: vault.id, password: "nope")
-                check("wrong vault password rejected locally", false, "unlock succeeded")
-            } catch RemoteServerError.wrongPassword {
-                check("wrong vault password rejected locally", true, "")
-            }
-            try await client.unlock(vaultID: vault.id, password: password)
-            let unlocked = try await client.listVaults().first?.unlocked ?? false
-            check("unlock opens the vault on this Mac", unlocked, "")
-
-            let root = RemoteVaultSource(client: client, vaultID: vault.id, vaultName: vault.name)
+        do {
+            let vaultID = try await bridge.unlock(sourceID: serverID, root: "rw", password: password, save: false)
+            let root = await GoSource.make(sourceID: vaultID, name: "rw", isVault: true)
             guard let video = try await root.listMedia().first(where: { $0.name == "clip.mp4" }) else {
                 check("lists decrypted names", false, "clip.mp4 missing")
                 return
             }
-            let videoSize = ((try FileManager.default.attributesOfItem(atPath: videoFixture.path)[.size]) as? Int64) ?? 0
+            let videoSize = SlowVideoTest.size(of: videoFixture)
             let size = try await root.fileSize(for: video)
             check("lists decrypted names and sizes", size == videoSize, "\(size) vs \(videoSize)")
 
-            let reader = RemoteRangeReader(client: client, vaultID: vault.id)
-            let fh = try FileHandle(forReadingFrom: videoFixture)
-            defer { try? fh.close() }
-            var mismatches: [Int64] = []
-            for off in [0, 4089, videoSize / 2, videoSize - 10] {
-                let len = Int32(min(262_144, videoSize - off))
-                let got = try reader.readRange(path: "clip.mp4", offset: off, length: len)
-                try fh.seek(toOffset: UInt64(off))
-                if got != fh.readData(ofLength: Int(len)) { mismatches.append(off) }
-            }
+            let mismatches = try rangeMismatches(root.rangeReader(for: video), path: video.name,
+                                                 offsets: [0, 4089, videoSize / 2, videoSize - 10])
             check("range reads decrypted here, byte-exact", mismatches.isEmpty, "mismatch at \(mismatches)")
 
             await playback(try root.createPlayerItem(for: video), check: check)
@@ -278,26 +234,100 @@ enum RemoteServerTest {
             // Writes are encrypted here and reach the server as ciphertext.
             let payload = Data("written from the Mac".utf8)
             try await root.createDirectory(named: "Uploaded")
-            try await client.upload(vaultID: vault.id, directory: "Uploaded", name: "note.txt", data: payload)
-            let back = try await client.fileData(vaultID: vault.id, path: "Uploaded/note.txt")
+            try await root.writeChunks(chunked(payload), to: "Uploaded/note.txt", totalSize: Int64(payload.count))
+            let note = MediaItem(name: "note.txt", url: URL(string: "imagethat-source://\(vaultID)/Uploaded/note.txt")!,
+                                 mediaType: .image)
+            let (back, _) = try await GoSourceTest.collect(root.readChunks(for: note, chunkSize: 1 << 16))
             check("upload round-trips", back == payload, "\(back.count) bytes")
-            try await client.move(vaultID: vault.id, from: "Uploaded/note.txt", to: "Uploaded/renamed.txt")
-            let names = try await client.list(vaultID: vault.id, path: "Uploaded").map(\.name)
+            try await bridge.rename(sourceID: vaultID, from: "Uploaded/note.txt", to: "Uploaded/renamed.txt")
+            let names = try await bridge.list(sourceID: vaultID, path: "Uploaded").map(\.name)
             check("rename", names == ["renamed.txt"], "\(names)")
-            try await client.delete(vaultID: vault.id, path: "Uploaded")
-            let top = try await client.list(vaultID: vault.id, path: "").map(\.name)
+            try await bridge.delete(sourceID: vaultID, path: "Uploaded")
+            let top = try await bridge.list(sourceID: vaultID, path: "").map(\.name)
             check("delete directory", !top.contains("Uploaded"), "\(top)")
 
-            try await client.lock(vaultID: vault.id)
-            do {
-                _ = try await root.listMedia()
-                check("lock drops the local vault", false, "list still works")
-            } catch RemoteServerError.vaultLocked {
-                check("lock drops the local vault", true, "")
-            }
+            await checkCacheJob(bridge: bridge, vault: root, check: check)
+
+            try await bridge.lock(sourceID: vaultID)
+            let afterLock = try? await root.listMedia()
+            check("lock drops the local vault", afterLock == nil, "list still works")
         } catch {
             check("client-decrypt operations", false, "\(error)")
         }
+        try? await bridge.remove(sourceID: serverID)
+    }
+
+    /// A real job: a vault on a client-decrypt server keeps files on this Mac.
+    static func checkCacheJob(bridge: SourceBridge, vault: GoSource, check: Check) async {
+        check("make resolves canCache", vault.canCache, "")
+        let name = "gosource-cache.bin"
+        do {
+            // Written on this Mac, straight into the folder the server serves.
+            let folderID = try await bridge.add(typeID: "folder", values: ["path": fixtureDir.path])
+            let localID = try await bridge.unlock(sourceID: folderID, root: "rw", password: password, save: false)
+            let local = await GoSource.make(sourceID: localID, name: "rw", isVault: true)
+            let chunk = Data(repeating: 0x5a, count: 1 << 20)
+            let chunks = AsyncThrowingStream<Data, Error> { continuation in
+                for _ in 0..<256 { continuation.yield(chunk) }
+                continuation.finish()
+            }
+            try await local.writeChunks(chunks, to: name, totalSize: 256 << 20)
+            try? await bridge.remove(sourceID: folderID)
+        } catch {
+            check("write a large file for the cache job", false, "\(error)")
+            return
+        }
+
+        let item = MediaItem(name: name, url: URL(string: "imagethat-source://\(vault.sourceID)/\(name)")!, mediaType: .video)
+        do {
+            // Cancelled before it starts, so the job cannot get ahead of the cancel.
+            let cancelled = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await vault.cache(item) { _, _ in }
+            }
+            do {
+                try await cancelled.value
+                check("a cancelled cache throws", false, "")
+            } catch {
+                check("a cancelled cache throws CancellationError", error is CancellationError, "got \(error)")
+            }
+            let keptAfterCancel = await vault.isCached(item)
+            check("a cancelled cache keeps nothing whole", !keptAfterCancel, "")
+
+            let reported = GoSourceTest.Reported()
+            try await vault.cache(item) { done, total in reported.record(done, total) }
+            let cached = await vault.isCached(item)
+            let ranges = await vault.cachedRanges(for: item)
+            check("cache keeps the file", cached && ranges == [0.0...1.0], "cached=\(cached) ranges=\(ranges)")
+            // The total counts ciphertext, so it is a little over the plaintext size.
+            check("cache ends with full progress", reported.last.map { $0.0 == $0.1 && $0.1 > 256 << 20 } == true,
+                  "got \(String(describing: reported.last))")
+
+            await vault.uncache(item)
+            let stillCached = await vault.isCached(item)
+            check("uncache drops it", !stillCached, "")
+            _ = await vault.prefetch(item)
+            let prefetched = await vault.cachedRanges(for: item)
+            check("prefetch reads part of it", !prefetched.isEmpty, "got \(prefetched)")
+            try await vault.deleteItem(item)
+        } catch {
+            check("cache job", false, "\(error)")
+        }
+    }
+
+    /// Offsets where reading through `reader` differs from the local fixture.
+    static func rangeMismatches(_ reader: any EncryptedRangeReading, path: String, offsets: [Int64]) throws -> [Int64] {
+        let fh = try FileHandle(forReadingFrom: videoFixture)
+        defer { try? fh.close() }
+        let videoSize = SlowVideoTest.size(of: videoFixture)
+        var mismatches: [Int64] = []
+        for off in offsets {
+            let len = Int32(min(262_144, videoSize - off))
+            let got = try reader.readRange(path: path, offset: off, length: len)
+            try fh.seek(toOffset: UInt64(off))
+            if got != fh.readData(ofLength: Int(len)) { mismatches.append(off) }
+        }
+        return mismatches
     }
 
     /// Runs `imagethat-web -hash-password`, feeding the password on stdin.
@@ -321,7 +351,7 @@ enum RemoteServerTest {
     }
 
     @MainActor
-    static func playback(_ item: AVPlayerItem, check: (String, Bool, String) -> Void) async {
+    static func playback(_ item: AVPlayerItem, check: Check) async {
         let player = AVPlayer(playerItem: item)
         player.isMuted = true
         let ready = await SlowVideoTest.waitUntil(30) { item.status != .unknown }

@@ -76,7 +76,7 @@ core-test:
 	$(MAKE) -C core test-short
 	cd gocryptfs-lib && CGO_ENABLED=1 go test -tags 'without_openssl shimtest' ./...
 
-# Build the Go shared library the macOS app links: a cgo shim over core/vault
+# Build the Go shared library the macOS app links: a cgo shim over core/source
 golib: core/internal/gocryptfs
 	cd gocryptfs-lib && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
 		go build -tags without_openssl -buildmode=c-shared \
@@ -84,8 +84,8 @@ golib: core/internal/gocryptfs
 	rm -f build/libgocryptfs.h
 
 # Drive the built dylib through its public C header (CLibGocryptfs/libgocryptfs.h)
-# the way the app does: open, list, range reads, streaming import, replace,
-# seal, move, delete, and a scan of the vault dir for leaked plaintext.
+# the way the app does: a folder source and the vault in it, range reads,
+# streaming writes, the shared caches, and a scan for leaked plaintext.
 golib-test: golib
 	bash gocryptfs-lib/ctest/run.sh build/libgocryptfs.dylib
 

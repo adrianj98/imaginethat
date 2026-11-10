@@ -4,14 +4,12 @@ import os
 
 private let logger = Logger(subsystem: "com.imagethat", category: "EncryptedResourceLoader")
 
-/// The reads EncryptedResourceLoader needs from a vault. GocryptfsBridge is the
-/// app's implementation; tests supply one that simulates a slow drive.
+/// The reads EncryptedResourceLoader needs from a file. `GoSource.rangeReader`
+/// is the app's implementation; tests wrap it to simulate a slow drive.
 public protocol EncryptedRangeReading: AnyObject, Sendable {
     func readRange(path: String, offset: Int64, length: Int32) throws -> Data
     func fileSize(path: String) throws -> Int64
 }
-
-extension GocryptfsBridge: EncryptedRangeReading {}
 
 /// AVAssetResourceLoaderDelegate that streams decrypted gocryptfs content to AVPlayer.
 /// Decrypted data stays in memory — never written to disk.

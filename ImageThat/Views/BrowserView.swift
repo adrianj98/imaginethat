@@ -104,14 +104,6 @@ public struct BrowserView: View {
         HStack(spacing: 10) {
             SidebarToggle()
 
-            if appState.canGoUp {
-                HStack(spacing: 2) {
-                    GlassIconButton(systemImage: "chevron.left", help: "Go Up") { appState.goUp() }
-                }
-                .padding(.horizontal, 4)
-                .glassCapsule()
-            }
-
             breadcrumb
                 .padding(.horizontal, 14)
                 .glassCapsule()

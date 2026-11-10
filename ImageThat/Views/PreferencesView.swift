@@ -138,8 +138,8 @@ public struct SecurityTab: View {
                             .foregroundStyle(Glass.label)
                         Spacer()
                         Button("Forget All") {
-                            PasswordStore.shared.deleteAll()
-                            KeychainManager.shared.deleteMasterKey()
+                            // It waits for a save in progress, which may be on Touch ID.
+                            DispatchQueue.global(qos: .userInitiated).async { SourceSecrets.shared.forgetAll() }
                             savedVaults = []
                         }
                         .buttonStyle(.link)

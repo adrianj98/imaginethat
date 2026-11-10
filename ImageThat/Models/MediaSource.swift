@@ -81,6 +81,18 @@ public protocol OfflineCaching: MediaSource {
     func uncache(_ item: MediaItem) async
 }
 
+public enum MediaError: LocalizedError {
+    case failedToLoadImage(String)
+    case failedToSaveImage(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .failedToLoadImage(let name): return "Failed to load image: \(name)"
+        case .failedToSaveImage(let msg): return "Failed to save image: \(msg)"
+        }
+    }
+}
+
 /// Protocol for media sources that support writing/saving edited images.
 public protocol WritableMediaSource: MediaSource {
     /// Replace the original file with edited image data.

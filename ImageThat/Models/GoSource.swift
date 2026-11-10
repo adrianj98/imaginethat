@@ -87,15 +87,20 @@ public final class GoSource: WritableMediaSource, OfflineCaching {
     /// `item.url`'s custom scheme makes AVFoundation ask the resource loader
     /// for bytes, which it reads through `SourceReadAt` into memory.
     public func createPlayerItem(for item: MediaItem) throws -> AVPlayerItem {
-        let path = path(of: item)
-        let loader = EncryptedResourceLoader(bridge: SourceFileReader(sourceID: sourceID, path: path),
-                                             relativePath: path, contentType: item.contentType)
+        let loader = EncryptedResourceLoader(bridge: rangeReader(for: item), relativePath: path(of: item),
+                                             contentType: item.contentType)
         let asset = AVURLAsset(url: item.url)
         asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: "com.imagethat.sourceloader"))
         let playerItem = AVPlayerItem(asset: asset)
         // The resource loader's delegate is weak, so the item keeps it alive.
         objc_setAssociatedObject(playerItem, "resourceLoader", loader, .OBJC_ASSOCIATION_RETAIN)
         return playerItem
+    }
+
+    /// The blocking reads `EncryptedResourceLoader` makes. The file opens on
+    /// the first read and closes when the reader is released.
+    public func rangeReader(for item: MediaItem) -> any EncryptedRangeReading {
+        SourceFileReader(sourceID: sourceID, path: path(of: item))
     }
 
     public func fileSize(for item: MediaItem) async throws -> Int64 {

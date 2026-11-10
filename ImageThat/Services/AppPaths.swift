@@ -17,8 +17,9 @@ public enum AppPaths {
     /// `~/.imagethat/cache` — root for all caches.
     public static let cacheRoot: URL = ensureDir(root.appendingPathComponent("cache", isDirectory: true))
 
-    /// `~/.imagethat/cache/thumbnails`
-    public static let thumbnailCache: URL = ensureDir(cacheRoot.appendingPathComponent("thumbnails", isDirectory: true))
+    /// `~/.imagethat/thumbnails` — vault previews, sealed with each vault's
+    /// key. The Go source manager, which runs in `root`, keeps them here.
+    public static let thumbnailCache: URL = ensureDir(root.appendingPathComponent("thumbnails", isDirectory: true))
 
     /// `~/.imagethat/cache/network` — the engine's network cache: ciphertext
     /// read from Google Drive, imagethat-web servers and vaults on network
