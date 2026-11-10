@@ -1431,6 +1431,23 @@ enum SourceUITest {
                 check("an unlocked vault reopens without a prompt", same && !state.showVaultUnlock, "")
             }
 
+            // A Finder drop onto the unlocked vault's own row imports into it.
+            if let openVault, let unlockedRow = row(vaultFolder.path) {
+                let dropped = state.dropFiles([plain.appendingPathComponent("red.png")], onto: SidebarItem(row: unlockedRow))
+                check("a Finder drop onto an unlocked vault row is accepted", dropped, "")
+                var inVault: [String] = []
+                let imported = await wait {
+                    Task { inVault = ((try? await bridge.list(sourceID: openVault, path: "")) ?? []).map(\.name) }
+                    return inVault.contains("red.png")
+                }
+                check("a Finder drop onto an unlocked vault row imports the file", imported, "got \(inVault)")
+                try? await bridge.delete(sourceID: openVault, path: "red.png")
+
+                let transfer = MediaTransfer(sourceRootPath: plain.path, itemRelativePath: "red.png", isVault: false)
+                check("a drag between source rows is not claimed as done",
+                      state.handleTransferDrop(transfer, to: SidebarItem(row: unlockedRow)) == false, "")
+            }
+
             // A saved password opens silently, once the vault is locked.
             if let openVault { try await bridge.lock(sourceID: openVault) }
             _ = try await bridge.loadRows()
@@ -1491,6 +1508,24 @@ enum SourceUITest {
                     check("an offline row can be removed, and what it showed goes", gone, "error \(state.errorMessage ?? "none")")
                 }
             }
+
+            // Whether a saved place is a vault cannot be told: nothing is listed.
+            let stale = scratch.appendingPathComponent("stale")
+            try fm.createDirectory(at: stale.appendingPathComponent("sub"), withIntermediateDirectories: true)
+            let staleID = try await bridge.add(typeID: "folder", values: ["path": stale.path])
+            _ = try await bridge.loadRows()
+            try fm.removeItem(at: stale)
+            let blind = AppState()
+            if let locked = row(vaultFolder.path) {
+                let dropped = blind.dropFiles([plain.appendingPathComponent("red.png")], onto: SidebarItem(row: locked))
+                check("a Finder drop onto a locked vault row is refused", !dropped, "")
+            }
+            blind.openFavorite(url: stale.appendingPathComponent("sub"))
+            let reported = await wait { blind.errorMessage != nil }
+            try? await Task.sleep(for: .milliseconds(200))
+            check("a failed vault check is reported", reported, "")
+            check("a failed vault check browses nothing", blind.mediaSource == nil && !blind.isLoading && !blind.showVaultUnlock, "")
+            try await bridge.remove(sourceID: staleID)
 
             for path in [plain.path, vaultFolder.path, nesting.path] {
                 if let leftover = row(path) { try await bridge.remove(sourceID: leftover.sourceID) }

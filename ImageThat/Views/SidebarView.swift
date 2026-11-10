@@ -87,16 +87,13 @@ public struct SidebarView: View {
             .dropDestination(for: MediaTransfer.self) { transfers, _ in
                 defer { dragTargetID = nil }
                 guard let transfer = transfers.first else { return false }
-                appState.handleTransferDrop(transfer, to: item)
-                return true
+                return appState.handleTransferDrop(transfer, to: item)
             } isTargeted: { isTargeted in
                 dragTargetID = isTargeted ? item.id : nil
             }
             .dropDestination(for: URL.self) { urls, _ in
                 defer { dragTargetID = nil }
-                guard item.vaultPath != nil else { return false }
-                appState.importFiles(urls, into: appState.mediaSource)
-                return true
+                return appState.dropFiles(urls, onto: item)
             } isTargeted: { isTargeted in
                 dragTargetID = isTargeted ? item.id : nil
             }

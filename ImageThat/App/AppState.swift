@@ -630,20 +630,24 @@ public class AppState: ObservableObject {
     }
 
     /// Handle a MediaTransfer drop onto a sidebar folder
-    public func handleTransferDrop(_ transfer: MediaTransfer, to sidebarItem: SidebarItem) {
+    /// False when the drop was not taken. Drags between source rows wait for
+    /// the Go copy batches.
+    @discardableResult
+    public func handleTransferDrop(_ transfer: MediaTransfer, to sidebarItem: SidebarItem) -> Bool {
+        guard sidebarItem.sourceID == nil else { return false }
         if sidebarItem.url.scheme == RemoteLocation.scheme || RemoteLocation.parse(URL(string: transfer.sourceRootPath) ?? URL(fileURLWithPath: "/")) != nil {
             handleRemoteTransferDrop(transfer, to: sidebarItem)
-            return
+            return true
         }
         guard let destVaultPath = sidebarItem.vaultPath,
-              let destBridge = vaultBridges[sidebarItem.url.path] else { return }
+              let destBridge = vaultBridges[sidebarItem.url.path] else { return false }
         let destSource = VaultSource(bridge: destBridge, currentPath: destVaultPath)
 
         // Same vault → move (preserve existing behaviour)
         if transfer.isVault && transfer.sourceRootPath == sidebarItem.url.path {
-            guard let sourceItem = mediaItems.first(where: { $0.url.path == transfer.itemRelativePath }) else { return }
+            guard let sourceItem = mediaItems.first(where: { $0.url.path == transfer.itemRelativePath }) else { return false }
             moveItem(sourceItem, to: destVaultPath)
-            return
+            return true
         }
 
         // Cross-source → copy in the Go engine (retries and resumes on read
@@ -667,6 +671,7 @@ public class AppState: ObservableObject {
         transfers.start(destination: sidebarItem.name, jobs: [job]) { [weak self] batch in
             self?.copiesFinished(batch, fallback: destSource)
         }
+        return true
     }
 
     // MARK: - Directory navigation
@@ -1586,7 +1591,14 @@ extension AppState {
         }
         let name = (path as NSString).lastPathComponent
         let parent = (path as NSString).deletingLastPathComponent
-        let siblings = (try? await bridge.list(sourceID: row.sourceID, path: parent)) ?? []
+        // Unknown whether it is a vault: stop, so ciphertext is never listed.
+        let siblings: [SourceEntry]
+        do {
+            siblings = try await bridge.list(sourceID: row.sourceID, path: parent)
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
         var item = SidebarItem(sourceID: row.sourceID, path: path, name: name, localPath: row.path.isEmpty ? nil : row.path + "/" + path)
         item.isVaultRoot = siblings.first { $0.name == name }?.vaultRoot ?? false
         navigateToSidebarItem(item)
@@ -1656,6 +1668,26 @@ extension AppState {
             guard generation == openGeneration else { return }
             sourceActions = actions
         }
+    }
+
+    /// Files dropped from Finder onto a row or subfolder: imported into it when
+    /// it can be written to. A vault that is not open takes nothing.
+    public func dropFiles(_ urls: [URL], onto item: SidebarItem) -> Bool {
+        guard let sourceID = item.sourceID, item.status != .offline else { return false }
+        let target: (id: String, path: String, name: String)
+        if let vault = openVault(parent: sourceID, root: item.path) {
+            target = (vault.id, "", vault.name)
+        } else if item.route(vaultIsOpen: false) == .browse {
+            target = (sourceID, item.path, rootName(of: sourceID) ?? item.name)
+        } else {
+            return false
+        }
+        Task {
+            let destination = await GoSource.make(sourceID: target.id, name: target.name, currentPath: target.path,
+                                                  isVault: openVaults[target.id] != nil)
+            importFiles(urls, into: destination)
+        }
+        return true
     }
 
     public func runAction(_ action: SourceAction) {
