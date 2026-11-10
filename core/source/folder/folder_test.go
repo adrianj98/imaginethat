@@ -9,7 +9,7 @@ import (
 
 	"github.com/adrianm/imagethat/core/errcode"
 	"github.com/adrianm/imagethat/core/source"
-	_ "github.com/adrianm/imagethat/core/source/folder"
+	"github.com/adrianm/imagethat/core/source/folder"
 	"github.com/adrianm/imagethat/core/source/sourcetest"
 	"github.com/adrianm/imagethat/core/vault"
 )
