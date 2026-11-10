@@ -63,6 +63,7 @@ type Source struct {
 var (
 	_ source.Writer       = (*Source)(nil)
 	_ source.VaultStorage = (*Source)(nil)
+	_ source.Aborter      = (*writer)(nil)
 )
 
 // abs turns a source path into a path on disk, rejecting any that could leave
@@ -179,6 +180,12 @@ func (w *writer) Close() error {
 		return err
 	}
 	return nil
+}
+
+// Abort discards the temp file; nothing appears under the final name.
+func (w *writer) Abort() error {
+	w.File.Close()
+	return os.Remove(w.Name())
 }
 
 func (s *Source) Mkdir(_ context.Context, p string) error {

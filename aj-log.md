@@ -737,3 +737,9 @@ User direction: vaults sit one level above the transport so any source can have 
 ## 2026-11-09 — Task 2 fix round 1
 - **core/source/folder/folder.go:** entries now carry the `ContentType` from `Classify`. *Why:* playback needs it (a `.mov` is `video/quicktime`).
 - **core/source/folder/folder_test.go:** the unicode test now fails unless the bytes read are "abc" (it passed on wrong bytes before); new `TestContentTypeFromExtension`.
+
+## 2026-11-09 — Task 3: vault layer
+- **core/source/vaultsource.go:** `Unlock(ctx, s, root, password)` opens a `vault.Session` over a source's `VaultFS` and returns it as a `Source` (decrypted names classified, so entries carry `ContentType`). It implements `Writer` only when the storage is a `vault.WriteVFS`, and always `Cacher`. `Create` makes missing parent folders and streams through the session over a pipe, so no plaintext is buffered whole or reaches disk. `MarkVaultRoots` flags directories holding `gocryptfs.conf` for sources with `VaultStorage`. *Why:* a vault is now a Source wrapped around any Source.
+- **core/source/source.go, folder/folder.go, vaultsource.go:** new optional `Aborter` (`Abort()` discards the write, `Close` still commits), implemented by the folder writer and the vault writer. *Why:* copies need to cancel without leaving a file under the final name.
+- **core/source/vaultsource_test.go, folder/folder_test.go:** shared suite over a vault, wrong password, read-only storage, existing fixture vault, saved-password key, abort tests, and a scan proving no plaintext reaches the vault dir or temp dir.
+- **Not checked:** no app code uses `Unlock` yet; a vault `Create` over an existing name fails with `ErrExists` where the folder source overwrites.

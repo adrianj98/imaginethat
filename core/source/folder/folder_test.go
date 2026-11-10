@@ -171,3 +171,22 @@ func TestContentTypeFromExtension(t *testing.T) {
 		t.Errorf("List = %+v, %v", entries, err)
 	}
 }
+
+func TestAbortLeavesNothing(t *testing.T) {
+	dir := t.TempDir()
+	src := connect(t, dir)
+	w, err := src.(source.Writer).Create(context.Background(), "sub/a.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("partial")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.(source.Aborter).Abort(); err != nil {
+		t.Fatal(err)
+	}
+	left, err := os.ReadDir(filepath.Join(dir, "sub"))
+	if err != nil || len(left) != 0 {
+		t.Errorf("after Abort sub holds %v, %v; want nothing", left, err)
+	}
+}

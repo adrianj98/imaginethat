@@ -101,6 +101,13 @@ type Writer interface {
 	Rename(ctx context.Context, from, to string) error
 }
 
+// Aborter is implemented by the writer Create returns, when the write can be
+// cancelled. Abort discards what was written and leaves nothing under the
+// final name; Close still means commit. Do not call Close after Abort.
+type Aborter interface {
+	Abort() error
+}
+
 // VaultStorage is implemented by sources that can hold a vault at root.
 type VaultStorage interface {
 	VaultFS(root string) (vault.VFS, error)
