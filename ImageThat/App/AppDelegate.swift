@@ -10,8 +10,8 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Copies can't continue after a quit, so ask first, and let the ones
-    /// being stopped clean up their temp files before the process goes.
+    /// Copies can't continue after a quit, so ask first, and give Go up to
+    /// three seconds to stop them and clean up before the process goes.
     @MainActor public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let transfers, transfers.hasRunningCopies else { return .terminateNow }
         let alert = NSAlert()
@@ -21,8 +21,8 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Quit Anyway")
         guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
 
-        transfers.cancelAll()
         Task { @MainActor in
+            await transfers.cancelAll()
             for _ in 0..<30 where transfers.hasRunningCopies {
                 try? await Task.sleep(for: .milliseconds(100))
             }

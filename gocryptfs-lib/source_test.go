@@ -451,6 +451,13 @@ func TestSourceCopyBatch(t *testing.T) {
 		t.Fatalf("copied file: %d bytes, %v", len(got), err)
 	}
 	wantErr(t, tSourceCopyStart("not json"), "")
+
+	tSourceClearFinished()
+	var left []source.BatchStatus
+	jok(t, tSourceBatches(), &left)
+	if len(left) != 0 {
+		t.Errorf("SourceClearFinished left %d batches", len(left))
+	}
 }
 
 func TestSourceLastAndRemove(t *testing.T) {

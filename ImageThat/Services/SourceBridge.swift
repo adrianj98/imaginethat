@@ -148,6 +148,13 @@ public struct CopyItem: Codable, Hashable, Sendable {
         self.toPath = toPath
     }
 
+    /// A file on this Mac, read by Go's reserved `local` source, which takes
+    /// the absolute path without its leading slash.
+    public init(localFile: URL, toSource: String, toPath: String) {
+        self.init(fromSource: "local", fromPath: String(localFile.standardizedFileURL.path.dropFirst()),
+                  toSource: toSource, toPath: toPath)
+    }
+
     private enum CodingKeys: String, CodingKey {
         case fromSource = "FromSource", fromPath = "FromPath", toSource = "ToSource", toPath = "ToPath"
     }
@@ -486,6 +493,11 @@ public final class SourceBridge: ObservableObject, @unchecked Sendable {
 
     public func cancelAll() async {
         await run { SourceCancelAll() }
+    }
+
+    /// Forgets the finished batches; `batches` follows.
+    public func clearFinished() async {
+        await run { SourceClearFinished() }
     }
 
     public func retryFailed(id: String) async throws {

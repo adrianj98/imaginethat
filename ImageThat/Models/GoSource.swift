@@ -226,7 +226,8 @@ public final class GoSource: WritableMediaSource, OfflineCaching {
         return url
     }
 
-    private func path(of item: MediaItem) -> String {
+    /// The item's path in this source.
+    public func path(of item: MediaItem) -> String {
         String(item.url.path.dropFirst())
     }
 

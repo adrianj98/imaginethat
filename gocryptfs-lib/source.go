@@ -630,6 +630,15 @@ func SourceCancelAll() {
 	}
 }
 
+// SourceClearFinished forgets the finished batches.
+//
+//export SourceClearFinished
+func SourceClearFinished() {
+	if m := bridge.Load(); m != nil {
+		m.ClearFinished()
+	}
+}
+
 //export SourceRetryFailed
 func SourceRetryFailed(id *C.char) *C.char {
 	sid := C.GoString(id)

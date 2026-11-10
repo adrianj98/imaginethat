@@ -286,12 +286,16 @@ extern void SourceAbort(int64_t w);
 // A JPEG preview. size 0 with no error means the file has no preview. Free
 // with GocryptfsFreeDecryptResult.
 extern DecryptResult SourceThumbnail(const char* id, const char* path, int maxEdge);
-// itemsJSON is [{"FromSource","FromPath","ToSource","ToPath"}]. Returns the
+// itemsJSON is [{"FromSource","FromPath","ToSource","ToPath"}]. FromSource may
+// be "local": a file on this Mac, FromPath its absolute path without the
+// leading slash. "local" is refused everywhere else. Returns the
 // batch ID; progress arrives as "copies" events and from SourceBatches.
 extern char* SourceCopyStart(const char* itemsJSON);
 extern char* SourceBatches(void);
 extern void SourceBatchCancel(const char* id);
 extern void SourceCancelAll(void);
+// Forgets the finished batches.
+extern void SourceClearFinished(void);
 extern char* SourceRetryFailed(const char* id);
 // Offline files; "unsupported:" when the source cannot keep any. SourceCanCache
 // is false for such a source and for a vault on a local folder, whose files are

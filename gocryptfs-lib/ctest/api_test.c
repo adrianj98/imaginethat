@@ -267,6 +267,7 @@ static void test_sources(const char *vault, const char *password, const uint8_t 
     CHECK(th0.error != NULL, "SourceThumbnail before init is an error");
     GocryptfsFreeDecryptResult(th0);
     SourceCancelAll();
+    SourceClearFinished();
 
     char config_dir[] = "/tmp/imagethat-ctest-sources.XXXXXX";
     CHECK(mkdtemp(config_dir) != NULL, "temp source config dir");

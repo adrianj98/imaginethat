@@ -1431,21 +1431,74 @@ enum SourceUITest {
                 check("an unlocked vault reopens without a prompt", same && !state.showVaultUnlock, "")
             }
 
-            // A Finder drop onto the unlocked vault's own row imports into it.
+            // A Finder drop onto the unlocked vault's own row imports into it,
+            // from a folder that is not a saved source.
             if let openVault, let unlockedRow = row(vaultFolder.path) {
-                let dropped = state.dropFiles([plain.appendingPathComponent("red.png")], onto: SidebarItem(row: unlockedRow))
-                check("a Finder drop onto an unlocked vault row is accepted", dropped, "")
                 var inVault: [String] = []
-                let imported = await wait {
-                    Task { inVault = ((try? await bridge.list(sourceID: openVault, path: "")) ?? []).map(\.name) }
-                    return inVault.contains("red.png")
+                func vaultHas(_ name: String) async -> Bool {
+                    await wait {
+                        Task { inVault = ((try? await bridge.list(sourceID: openVault, path: "")) ?? []).map(\.name) }
+                        return inVault.contains(name)
+                    }
                 }
-                check("a Finder drop onto an unlocked vault row imports the file", imported, "got \(inVault)")
-                try? await bridge.delete(sourceID: openVault, path: "red.png")
+                let outside = scratch.appendingPathComponent("outside")
+                try? fm.createDirectory(at: outside, withIntermediateDirectories: true)
+                try? fm.copyItem(at: plain.appendingPathComponent("blue.png"), to: outside.appendingPathComponent("finder.png"))
+                let dropped = state.dropFiles([outside.appendingPathComponent("finder.png")], onto: SidebarItem(row: unlockedRow))
+                check("a Finder drop onto an unlocked vault row is accepted", dropped, "")
+                var arrived = await vaultHas("finder.png")
+                check("a Finder drop onto an unlocked vault row imports the file", arrived, "got \(inVault)")
+                check("a Finder import runs as a Go batch", state.transfers.batches.contains { $0.files.map(\.name) == ["finder.png"] },
+                      "\(state.transfers.batches.map(\.title))")
 
-                let transfer = MediaTransfer(sourceRootPath: plain.path, itemRelativePath: "red.png", isVault: false)
-                check("a drag between source rows is not claimed as done",
-                      state.handleTransferDrop(transfer, to: SidebarItem(row: unlockedRow)) == false, "")
+                // A drag from another source's row is copied in.
+                if let plainID, let transfer = MediaTransfer(for: MediaItem(name: "red.png",
+                        url: URL(string: "imagethat-source://\(plainID)/red.png")!, mediaType: .image),
+                        source: await GoSource.make(sourceID: plainID, name: "plain")) {
+                    check("a drag carries its source and path", transfer.sourceID == plainID && transfer.path == "red.png", "")
+                    check("a drag onto another source's row is taken",
+                          state.handleTransferDrop(transfer, to: SidebarItem(row: unlockedRow)), "")
+                    arrived = await vaultHas("red.png")
+                    check("a drag between sources copies the file", arrived, "got \(inVault)")
+                    check("a copy between sources leaves the original",
+                          fm.fileExists(atPath: plain.appendingPathComponent("red.png").path), "")
+                } else {
+                    check("a GoSource item can be dragged", false, "")
+                }
+                try? await bridge.delete(sourceID: openVault, path: "red.png")
+                try? await bridge.delete(sourceID: openVault, path: "finder.png")
+
+                // Nothing decrypted is dragged onto a plain folder.
+                if let plainRow = row(plain.path) {
+                    check("a drag out of a vault onto a plain folder is refused",
+                          !state.handleTransferDrop(MediaTransfer(sourceID: openVault, path: "test_image.png"),
+                                                    to: SidebarItem(row: plainRow)), "")
+                }
+
+                // A drag within the vault moves the file.
+                try? await bridge.mkdir(sourceID: openVault, path: "sub")
+                state.open(row: unlockedRow)
+                var sub: SidebarItem? {
+                    state.sidebarGroups.flatMap(\.items).first { $0.id == SidebarItem(row: unlockedRow).id }?
+                        .children.first { $0.name == "sub" }
+                }
+                _ = await wait { sub != nil }
+                if let sub {
+                    let taken = state.handleTransferDrop(MediaTransfer(sourceID: openVault, path: "test_image.png"), to: sub)
+                    check("a drag within a vault is taken", taken, "")
+                    var inSub: [String] = []
+                    let moved = await wait {
+                        Task { inSub = ((try? await bridge.list(sourceID: openVault, path: "sub")) ?? []).map(\.name) }
+                        return inSub.contains("test_image.png")
+                    }
+                    check("a drag within a vault moves the file", moved, "got \(inSub)")
+                    check("a move is not a copy batch",
+                          !state.transfers.batches.contains { $0.files.map(\.name) == ["test_image.png"] }, "")
+                    try? await bridge.rename(sourceID: openVault, from: "sub/test_image.png", to: "test_image.png")
+                } else {
+                    check("a vault subfolder is in the sidebar", false, "")
+                }
+                try? await bridge.delete(sourceID: openVault, path: "sub")
             }
 
             // A saved password opens silently, once the vault is locked.

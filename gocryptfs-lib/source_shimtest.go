@@ -165,6 +165,8 @@ func tSourceRows() string    { return tGoFree(SourceRows()) }
 func tSourceBatches() string { return tGoFree(SourceBatches()) }
 func tSourceLast() string    { return tGoFree(SourceLast()) }
 
+func tSourceClearFinished() { SourceClearFinished() }
+
 func tSourceCopyStart(items string) string {
 	c := cstr(items)
 	defer C.free(unsafe.Pointer(c))
@@ -344,6 +346,7 @@ func tSourceEveryExportBeforeInit() []string {
 	SourceRestore()
 	SourceBatchCancel(x)
 	SourceCancelAll()
+	SourceClearFinished()
 	SourceCloseFile(9)
 	SourceAbort(9)
 	SourceFree(nil)

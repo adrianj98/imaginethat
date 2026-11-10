@@ -172,6 +172,21 @@ func cancelBatchLocked(b *batch) {
 	}
 }
 
+// ClearFinished forgets the finished batches.
+func (m *Manager) ClearFinished() {
+	m.copies.mu.Lock()
+	kept := m.copies.batches[:0]
+	for _, b := range m.copies.batches {
+		if !b.finished {
+			kept = append(kept, b)
+		}
+	}
+	clear(m.copies.batches[len(kept):])
+	m.copies.batches = kept
+	m.copies.mu.Unlock()
+	m.copiesChanged("")
+}
+
 // RetryFailed queues the batch's failed files again and runs them. Cancelled
 // and finished files are left alone. It is an error while the batch is still
 // running.
@@ -359,7 +374,7 @@ type vaultCopier interface {
 // copyOne copies one file. skipped is true when the same file was already
 // there. size is the file's size once known.
 func (m *Manager) copyOne(ctx context.Context, it *copyItem) (skipped bool, size int64, err error) {
-	from, err := m.Open(ctx, it.FromSource)
+	from, err := m.copySource(ctx, it.FromSource)
 	if err != nil {
 		return false, 0, err
 	}

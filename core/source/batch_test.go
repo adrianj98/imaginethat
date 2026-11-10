@@ -621,3 +621,127 @@ func TestCopyBetweenVaultsKeepsPlaintextInMemory(t *testing.T) {
 		t.Error("copied vault content differs")
 	}
 }
+
+// localPath is p as the local source names it: absolute, without the slash.
+func localPath(p string) string { return strings.TrimPrefix(filepath.ToSlash(p), "/") }
+
+func TestCopyFromLocalIntoFolder(t *testing.T) {
+	m := plainManager(t)
+	ctx := context.Background()
+	in := filepath.Join(t.TempDir(), "photo.jpg")
+	data := pattern(big)
+	if err := os.WriteFile(in, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	to, err := m.Add(ctx, "folder", map[string]string{"path": out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := oneCopy(t, m, source.LocalID, localPath(in), to, "sub/photo.jpg")
+	if st.State != source.ItemDone {
+		t.Fatalf("state %s: %s", st.State, st.Error)
+	}
+	if got, err := os.ReadFile(filepath.Join(out, "sub", "photo.jpg")); err != nil || !bytes.Equal(got, data) {
+		t.Errorf("copied file differs (err %v, %d bytes)", err, len(got))
+	}
+	for _, r := range m.Rows() {
+		if r.SourceID == source.LocalID {
+			t.Error("the local source is listed in Rows")
+		}
+	}
+}
+
+func TestCopyFromLocalIntoVault(t *testing.T) {
+	m := plainManager(t)
+	in := filepath.Join(t.TempDir(), "clip.mov")
+	data := pattern(big)
+	if err := os.WriteFile(in, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vid, dir := unlockedVault(t, m, nil)
+	st := oneCopy(t, m, source.LocalID, localPath(in), vid, "clip.mov")
+	if st.State != source.ItemDone {
+		t.Fatalf("state %s: %s", st.State, st.Error)
+	}
+	vs, _ := m.Source(vid)
+	f, err := vs.Open(context.Background(), "clip.mov")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got, err := io.ReadAll(io.NewSectionReader(f, 0, f.Size()))
+	if err != nil || !bytes.Equal(got, data) {
+		t.Errorf("vault content differs (err %v, %d bytes)", err, len(got))
+	}
+	if found := scanFor(t, data[:64], dir); len(found) > 0 {
+		t.Errorf("plaintext in the vault folder: %v", found)
+	}
+}
+
+func TestLocalSourceIsCopyOnly(t *testing.T) {
+	m := plainManager(t)
+	ctx := context.Background()
+	if _, err := m.Open(ctx, source.LocalID); err == nil {
+		t.Error("Open accepted the local source")
+	}
+	if _, err := m.List(ctx, source.LocalID, ""); err == nil {
+		t.Error("List accepted the local source")
+	}
+	if err := m.Remove(ctx, source.LocalID); err == nil {
+		t.Error("Remove accepted the local source")
+	}
+
+	dir := t.TempDir()
+	in := filepath.Join(dir, "a.jpg")
+	os.WriteFile(in, []byte("abc"), 0o644)
+	st := oneCopy(t, m, source.LocalID, localPath(in), source.LocalID, localPath(filepath.Join(dir, "b.jpg")))
+	if st.State != source.ItemFailed {
+		t.Errorf("a copy into the local source ended %s", st.State)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "b.jpg")); err == nil {
+		t.Error("a copy wrote through the local source")
+	}
+
+	to := addSource(t, m, writer{newFake()})
+	st = oneCopy(t, m, source.LocalID, localPath(dir)+"/../"+filepath.Base(dir)+"/a.jpg", to, "a.jpg")
+	if st.State != source.ItemFailed || st.ErrorCode != errcode.InvalidPath {
+		t.Errorf("a path with .. ended %s (%s): %s", st.State, st.ErrorCode, st.Error)
+	}
+}
+
+func TestClearFinished(t *testing.T) {
+	m := plainManager(t)
+	src := newFake()
+	src.Seed("a.bin", []byte("a"))
+	from, to := addSource(t, m, src), addSource(t, m, writer{newFake()})
+	done, err := m.StartCopy([]source.CopyItem{{FromSource: from, FromPath: "a.bin", ToSource: to, ToPath: "a.bin"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFinished(t, m, done)
+
+	reached, gate := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	slow := &hookSource{fake: newFake(), hook: func(string, int64) error {
+		once.Do(func() { close(reached) })
+		<-gate
+		return nil
+	}}
+	slow.Seed("b.bin", []byte("b"))
+	running, err := m.StartCopy([]source.CopyItem{{FromSource: addSource(t, m, slow), FromPath: "b.bin", ToSource: to, ToPath: "b.bin"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-reached
+	m.ClearFinished()
+	close(gate)
+	var ids []string
+	for _, b := range m.Batches() {
+		ids = append(ids, b.ID)
+	}
+	if len(ids) != 1 || ids[0] != running {
+		t.Errorf("after ClearFinished: %v, want only %s", ids, running)
+	}
+	waitFinished(t, m, running)
+}

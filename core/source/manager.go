@@ -440,6 +440,9 @@ func (m *Manager) Source(id string) (Source, bool) {
 // Open is Source with the reason it failed. A failed secret store or Connect
 // gives that error itself, so its errcode reaches the app.
 func (m *Manager) Open(ctx context.Context, id string) (Source, error) {
+	if id == LocalID {
+		return nil, errLocalCopyOnly
+	}
 	m.mu.Lock()
 	if v, ok := m.vaults[id]; ok {
 		m.mu.Unlock()
@@ -549,6 +552,9 @@ func (m *Manager) List(ctx context.Context, id, p string) ([]Entry, error) {
 // deletes no files and no saved vault passwords; it does delete the source's
 // own secrets.
 func (m *Manager) Remove(ctx context.Context, id string) error {
+	if id == LocalID {
+		return errLocalCopyOnly
+	}
 	// Stop the copies before the handles go, so none is left to fail with
 	// not-found instead of ending cancelled.
 	m.mu.Lock()
