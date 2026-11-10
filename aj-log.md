@@ -706,3 +706,7 @@ User request: find out whether ImageThat can browse and copy from an Insta360 ca
 User request: make each file source pluggable and added the same way, then an X5 interface beyond copying.
 - **docs/superpowers/specs/2026-11-09-add-source-design.md:** new spec for stage 1 of 3. Built-in source modules over the existing `AppState` code, one Add Source sheet, sidebar sections grouped by type, and added folders and vaults that stay listed. *Why:* the user chose modules over a rewrite, which keeps working vault and Keychain code untouched. The X5 source and its control panel get their own specs later.
 - **Not checked:** nothing is built yet, this is a design only.
+
+## 2026-11-09 — Rule: all plumbing is in Go
+User request: "put in claude md all plumbing is in go".
+- **CLAUDE.md:** new rule, all plumbing is in Go under `core/`, Swift is UI only. *Why:* the user wants the pluggable-sources work, and everything after it, built this way.
