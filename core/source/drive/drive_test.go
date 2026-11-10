@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
@@ -472,5 +473,75 @@ func TestCacheAndPrefetch(t *testing.T) {
 	}
 	if err := c.Uncache("a.jpg"); err != nil || c.IsCached("a.jpg") {
 		t.Errorf("Uncache: err=%v cached=%v", err, c.IsCached("a.jpg"))
+	}
+}
+
+// failThumbs refuses the first thumbnail fetch, as Drive does for an expired link.
+type failThumbs struct {
+	mu    sync.Mutex
+	fails int
+	tried int
+}
+
+func (f *failThumbs) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasPrefix(r.URL.Path, "/thumb/") {
+		f.mu.Lock()
+		f.tried++
+		fail := f.fails > 0
+		if fail {
+			f.fails--
+		}
+		f.mu.Unlock()
+		if fail {
+			return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader(`{"error":{"code":403,"message":"expired"}}`)), Request: r}, nil
+		}
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestThumbnailRetriesAfterExpiredLink(t *testing.T) {
+	srv := drivetest.New()
+	defer srv.Close()
+	srv.AddFile("root", "a.jpg", "image/jpeg", []byte("x"))
+	ft := &failThumbs{fails: 1}
+	typ := typeFor(srv)
+	base := typ.endpoints
+	typ.endpoints = func(c *gdrive.Config) { base(c); c.HTTPClient = &http.Client{Transport: ft} }
+	h := newHost()
+	h.secrets[RefreshTokenKey] = srv.Config().RefreshToken
+	src, err := typ.Connect(context.Background(), source.Config{ID: "gd", Values: values}, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := src.(source.Thumbnailer).Thumbnail(context.Background(), "a.jpg", 400)
+	if err != nil || len(b) == 0 {
+		t.Fatalf("Thumbnail = %q, %v", b, err)
+	}
+	if ft.tried != 2 {
+		t.Errorf("thumbnail fetched %d times, want 2 (refused, then retried)", ft.tried)
+	}
+}
+
+func TestOpenSeesChangeMadeElsewhere(t *testing.T) {
+	srv := drivetest.New()
+	defer srv.Close()
+	id := srv.AddFile("root", "a.jpg", "image/jpeg", []byte("short"))
+	src := connect(t, srv)
+	ctx := context.Background()
+	mustList(t, src, "")
+	srv.SetContent(id, []byte("a much longer replacement"))
+
+	f, err := src.Open(ctx, "a.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if f.Size() != 25 {
+		t.Fatalf("Size = %d, want 25", f.Size())
+	}
+	buf := make([]byte, 25)
+	if n, err := f.ReadAt(buf, 0); n != 25 || (err != nil && !errors.Is(err, io.EOF)) || string(buf) != "a much longer replacement" {
+		t.Errorf("read %q, %v", buf[:n], err)
 	}
 }

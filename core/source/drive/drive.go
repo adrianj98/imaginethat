@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -263,12 +264,27 @@ func (s *Source) file(ctx context.Context, p string) (node, error) {
 	return n, nil
 }
 
+// freshFile is file with its size, version and thumbnail link read from Drive
+// now, because the remembered listing may predate a change made elsewhere.
+func (s *Source) freshFile(ctx context.Context, p string) (node, error) {
+	n, err := s.file(ctx, p)
+	if err != nil {
+		return node{}, err
+	}
+	f, _, err := s.c.Stat(ctx, n.ID)
+	if err != nil {
+		return node{}, err
+	}
+	n.File = *f
+	return n, nil
+}
+
 func meta(f gdrive.File) cache.Meta {
 	return cache.Meta{Key: f.ID, Version: f.ModifiedTime, Size: f.Size}
 }
 
 func (s *Source) Open(ctx context.Context, p string) (xfer.Source, error) {
-	n, err := s.file(ctx, p)
+	n, err := s.freshFile(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -487,7 +503,7 @@ func (s *Source) Cache(ctx context.Context, p string, opts xfer.Options) error {
 	if s.ranges == nil {
 		return errNoCache
 	}
-	n, err := s.file(ctx, p)
+	n, err := s.freshFile(ctx, p)
 	if err != nil {
 		return err
 	}
@@ -500,7 +516,7 @@ func (s *Source) Cache(ctx context.Context, p string, opts xfer.Options) error {
 }
 
 func (s *Source) IsCached(p string) bool {
-	n, err := s.file(context.Background(), p)
+	n, err := s.freshFile(context.Background(), p)
 	return err == nil && s.through.Complete(meta(n.File))
 }
 
@@ -514,7 +530,7 @@ func (s *Source) Uncache(p string) error {
 }
 
 func (s *Source) CachedFractions(p string) [][2]float64 {
-	n, err := s.file(context.Background(), p)
+	n, err := s.freshFile(context.Background(), p)
 	if err != nil {
 		return nil
 	}
@@ -530,7 +546,7 @@ func (s *Source) Prefetch(ctx context.Context, p string, head, tail int64) error
 	if s.ranges == nil {
 		return nil
 	}
-	n, err := s.file(ctx, p)
+	n, err := s.freshFile(ctx, p)
 	if err != nil {
 		return err
 	}
@@ -556,9 +572,21 @@ func (s *Source) Prefetch(ctx context.Context, p string, head, tail int64) error
 }
 
 // Thumbnail is Drive's own preview of the file, which is cheaper than reading
-// the whole file.
+// the whole file. Drive's thumbnail links expire after a few hours, so when
+// the remembered link is refused the file's folder is listed again and the
+// new link is tried once.
 func (s *Source) Thumbnail(ctx context.Context, p string, maxEdge int) ([]byte, error) {
 	n, err := s.file(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.c.Thumbnail(ctx, n.ThumbnailLink, maxEdge)
+	var he *gdrive.HTTPError
+	if !errors.As(err, &he) || (he.Status != http.StatusUnauthorized && he.Status != http.StatusForbidden && he.Status != http.StatusNotFound) {
+		return b, err
+	}
+	s.forget(n.parent)
+	n, err = s.file(ctx, p)
 	if err != nil {
 		return nil, err
 	}
