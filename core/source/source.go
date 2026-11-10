@@ -83,6 +83,27 @@ type Type interface {
 	Connect(ctx context.Context, cfg Config, host Host) (Source, error)
 }
 
+// Namer is implemented by a Type that names its saved sources, such as a
+// folder by its base name. Others are listed under TypeInfo.Name.
+type Namer interface {
+	DisplayName(cfg Config) string
+}
+
+// Availability is implemented by a Type that can tell cheaply, without
+// connecting, whether a saved source can be reached now. A Type without it is
+// assumed ready.
+type Availability interface {
+	Available(cfg Config) bool
+}
+
+// Normalizer is implemented by a Type whose values have more than one spelling
+// of the same thing, such as a relative folder path or a server address
+// without a scheme. Normalize returns values in one canonical form; the
+// Manager compares them to spot a source added twice.
+type Normalizer interface {
+	Normalize(values map[string]string) map[string]string
+}
+
 // A Source is one connected place. Required of every source. Paths are
 // slash-separated and relative to the source's root; "" is the root. A path
 // that does not exist yields an error with errcode.Code == errcode.NotFound.

@@ -225,3 +225,20 @@ func TestFolderWriterRepeatCalls(t *testing.T) {
 		t.Errorf("file holds %q, want x", b)
 	}
 }
+
+func TestNameAvailableNormalize(t *testing.T) {
+	dir := t.TempDir()
+	cfg := source.Config{Values: map[string]string{"path": filepath.Join(dir, "sub", "..", "pics")}}
+	if got := folder.Default.DisplayName(cfg); got != "pics" {
+		t.Errorf("DisplayName = %q", got)
+	}
+	if folder.Default.Available(cfg) {
+		t.Error("Available for a missing folder")
+	}
+	if got := folder.Default.Normalize(cfg.Values)["path"]; got != filepath.Join(dir, "pics") {
+		t.Errorf("Normalize = %q", got)
+	}
+	if !folder.Default.Available(source.Config{Values: map[string]string{"path": dir}}) {
+		t.Error("not Available for an existing folder")
+	}
+}

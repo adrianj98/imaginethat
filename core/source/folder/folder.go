@@ -40,6 +40,34 @@ func (*Type) Fields() []source.Field {
 	return []source.Field{{ID: "path", Label: "Folder", Kind: source.FieldFolder, Required: true}}
 }
 
+// DisplayName is the folder's own name.
+func (*Type) DisplayName(cfg source.Config) string {
+	return filepath.Base(absPath(cfg.Values["path"]))
+}
+
+// Available reports whether the folder exists now.
+func (*Type) Available(cfg source.Config) bool {
+	fi, err := os.Stat(cfg.Values["path"])
+	return err == nil && fi.IsDir()
+}
+
+// Normalize turns the path into its absolute form.
+func (*Type) Normalize(values map[string]string) map[string]string {
+	out := make(map[string]string, len(values))
+	for k, v := range values {
+		out[k] = v
+	}
+	out["path"] = absPath(values["path"])
+	return out
+}
+
+func absPath(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return filepath.Clean(p)
+}
+
 func (t *Type) Connect(_ context.Context, cfg source.Config, _ source.Host) (source.Source, error) {
 	root, err := filepath.Abs(cfg.Values["path"])
 	if err != nil {
@@ -62,6 +90,9 @@ type Source struct {
 }
 
 var (
+	_ source.Namer        = (*Type)(nil)
+	_ source.Availability = (*Type)(nil)
+	_ source.Normalizer   = (*Type)(nil)
 	_ source.Writer       = (*Source)(nil)
 	_ source.VaultStorage = (*Source)(nil)
 	_ source.Aborter      = (*writer)(nil)

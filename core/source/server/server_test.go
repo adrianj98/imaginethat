@@ -632,3 +632,13 @@ func TestServerDecryptAbortReportsFailedDelete(t *testing.T) {
 		t.Error("repeat Abort = nil, want the first result")
 	}
 }
+
+func TestNameAndNormalize(t *testing.T) {
+	cfg := source.Config{Values: map[string]string{"address": "nas.local:8347"}}
+	if got := Default.DisplayName(cfg); got != "nas.local" {
+		t.Errorf("DisplayName = %q", got)
+	}
+	if got := Default.Normalize(cfg.Values)["address"]; got != "https://nas.local:8347" {
+		t.Errorf("Normalize = %q", got)
+	}
+}

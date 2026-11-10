@@ -46,6 +46,31 @@ func (*Type) Fields() []source.Field {
 	}
 }
 
+// DisplayName is the server's host.
+func (*Type) DisplayName(cfg source.Config) string {
+	addr, ok := NormalizeAddress(cfg.Values["address"])
+	if !ok {
+		return cfg.Values["address"]
+	}
+	u, err := url.Parse(addr)
+	if err != nil {
+		return addr
+	}
+	return u.Hostname()
+}
+
+// Normalize writes the address in its full form.
+func (*Type) Normalize(values map[string]string) map[string]string {
+	out := make(map[string]string, len(values))
+	for k, v := range values {
+		out[k] = v
+	}
+	if addr, ok := NormalizeAddress(values["address"]); ok {
+		out["address"] = addr
+	}
+	return out
+}
+
 // Connect checks the server answers and lists its vaults. A client-decrypt
 // server needs its access password first; without one, or with a wrong one,
 // the error is remote.ErrWrongAccessPassword.
@@ -256,7 +281,11 @@ type clientDecrypt struct {
 	ranges *cache.Ranges
 }
 
-var _ source.VaultStorage = (*clientDecrypt)(nil)
+var (
+	_ source.Namer        = (*Type)(nil)
+	_ source.Normalizer   = (*Type)(nil)
+	_ source.VaultStorage = (*clientDecrypt)(nil)
+)
 
 func (s *clientDecrypt) VaultFS(root string) (vault.VFS, error) {
 	id, err := s.vaultID(context.Background(), root)
