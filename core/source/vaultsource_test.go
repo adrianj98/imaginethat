@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/adrianm/imagethat/core/errcode"
 	"github.com/adrianm/imagethat/core/source"
@@ -201,16 +202,52 @@ func TestVaultAbortLeavesNothing(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Errorf("after Abort a holds %+v, %v; want nothing", entries, err)
 	}
-	// No temp ciphertext is left either.
-	var stray []string
-	filepath.WalkDir(filepath.Join(parent, "v"), func(p string, d os.DirEntry, _ error) error {
-		if strings.Contains(d.Name(), "tmp") {
-			stray = append(stray, p)
+	assertNoVaultTemps(t, filepath.Join(parent, "v"))
+}
+
+// assertNoVaultTemps fails if any in-flight ciphertext temp file remains.
+func assertNoVaultTemps(t *testing.T, vdir string) {
+	t.Helper()
+	filepath.WalkDir(vdir, func(p string, d os.DirEntry, _ error) error {
+		if d != nil && strings.HasPrefix(d.Name(), ".imagethat-") {
+			t.Errorf("temp file left: %s", p)
 		}
 		return nil
 	})
-	if len(stray) != 0 {
-		t.Errorf("temp files left: %v", stray)
+}
+
+func TestVaultWriterRepeatCallsDoNotBlock(t *testing.T) {
+	cases := []struct {
+		name  string
+		first func(w io.WriteCloser) error
+		then  func(w io.WriteCloser) error
+		keeps string // content of a.jpg afterwards
+	}{
+		{"CloseThenAbort", func(w io.WriteCloser) error { return w.Close() }, func(w io.WriteCloser) error { return w.(source.Aborter).Abort() }, "new"},
+		{"AbortThenClose", func(w io.WriteCloser) error { return w.(source.Aborter).Abort() }, func(w io.WriteCloser) error { return w.Close() }, "original"},
+		{"CloseThenClose", func(w io.WriteCloser) error { return w.Close() }, func(w io.WriteCloser) error { return w.Close() }, "new"},
+		{"AbortThenAbort", func(w io.WriteCloser) error { return w.(source.Aborter).Abort() }, func(w io.WriteCloser) error { return w.(source.Aborter).Abort() }, "original"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			parent, _, v := newVault(t)
+			sourcetest.Seed(t, v, "a.jpg", []byte("original"))
+			w := writeVault(t, v, "a.jpg", "new")
+			done := make(chan [2]error, 1)
+			go func() { done <- [2]error{c.first(w), c.then(w)} }()
+			select {
+			case got := <-done:
+				if got[0] != got[1] {
+					t.Errorf("first call returned %v, repeat returned %v; want the same", got[0], got[1])
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("repeat call blocked")
+			}
+			if got := readVault(t, v, "a.jpg"); got != c.keeps {
+				t.Errorf("a.jpg holds %q, want %q", got, c.keeps)
+			}
+			assertNoVaultTemps(t, filepath.Join(parent, "v"))
+		})
 	}
 }
 

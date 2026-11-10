@@ -104,7 +104,9 @@ type Writer interface {
 
 // Aborter is implemented by the writer Create returns, when the write can be
 // cancelled. Abort discards what was written and leaves nothing under the
-// final name; Close still means commit. Do not call Close after Abort.
+// final name and leaves any existing file as it was; Close still means commit.
+// Whichever of Close and Abort runs first decides the outcome; a repeat call
+// is safe and returns that first result.
 type Aborter interface {
 	Abort() error
 }

@@ -211,3 +211,17 @@ func TestCreateOverwritesAndAbortKeepsOriginal(t *testing.T) {
 		t.Errorf("after overwrite the file holds %q, want new", b)
 	}
 }
+
+func TestFolderWriterRepeatCalls(t *testing.T) {
+	dir := t.TempDir()
+	src := connect(t, dir)
+	w, _ := src.(source.Writer).Create(context.Background(), "a.jpg")
+	w.Write([]byte("x"))
+	first := w.Close()
+	if again := w.(source.Aborter).Abort(); again != first {
+		t.Errorf("Abort after Close = %v, want %v", again, first)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "a.jpg")); string(b) != "x" {
+		t.Errorf("file holds %q, want x", b)
+	}
+}

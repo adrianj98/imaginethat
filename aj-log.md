@@ -748,3 +748,8 @@ User direction: vaults sit one level above the transport so any source can have 
 - **core/source/vaultsource.go:** vault `Create` now streams through `Session.Replace` (which creates when absent), so it overwrites like the folder source. *Why:* saving an edited image replaces the original; an aborted replace leaves the original intact.
 - **core/source/source.go:** `Writer` doc says Create overwrites and the old content stays until Close commits.
 - **Tests:** `TestVaultCreateOverwrites`, `TestVaultAbortKeepsOriginal`, folder `TestCreateOverwritesAndAbortKeepsOriginal`.
+
+## 2026-11-09 — Task 3 fix round 1
+- **core/source/vaultsource.go, folder/folder.go:** `Close` and `Abort` on the vault and folder writers run once (`sync.Once`) and later calls return the first result. *Why:* a second call on the vault writer blocked forever, so `defer w.Abort()` plus `w.Close()` hung.
+- **core/source/source.go:** `Aborter` doc says repeat calls are safe and return the first result.
+- **core/source/vaultsource_test.go:** the temp-file check now flags `.imagethat-` names (the real temp prefixes; the old "tmp" match could never fail). New `TestVaultWriterRepeatCallsDoNotBlock` covers Close+Abort, Abort+Close, Close+Close, Abort+Abort. Folder `TestFolderWriterRepeatCalls`.

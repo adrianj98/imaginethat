@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/adrianm/imagethat/core/cache"
 	"github.com/adrianm/imagethat/core/localfs"
@@ -164,9 +165,16 @@ func (s *Source) Create(_ context.Context, p string) (io.WriteCloser, error) {
 type writer struct {
 	*os.File
 	dest string
+	once sync.Once
+	err  error // the result of whichever of Close or Abort ran first
 }
 
 func (w *writer) Close() error {
+	w.once.Do(func() { w.err = w.commit() })
+	return w.err
+}
+
+func (w *writer) commit() error {
 	if err := w.File.Close(); err != nil {
 		os.Remove(w.Name())
 		return err
@@ -184,8 +192,11 @@ func (w *writer) Close() error {
 
 // Abort discards the temp file; nothing appears under the final name.
 func (w *writer) Abort() error {
-	w.File.Close()
-	return os.Remove(w.Name())
+	w.once.Do(func() {
+		w.File.Close()
+		w.err = os.Remove(w.Name())
+	})
+	return w.err
 }
 
 func (s *Source) Mkdir(_ context.Context, p string) error {

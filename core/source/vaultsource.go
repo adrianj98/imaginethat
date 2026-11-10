@@ -7,6 +7,7 @@ import (
 	"io"
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/adrianm/imagethat/core/vault"
 	"github.com/adrianm/imagethat/core/xfer"
@@ -156,26 +157,35 @@ var errAborted = errors.New("source: write aborted")
 type vaultWriter struct {
 	pw   *io.PipeWriter
 	done chan error
+	once sync.Once
+	err  error // the result of whichever of Close or Abort ran first
 }
 
 var _ Aborter = (*vaultWriter)(nil)
 
 func (w *vaultWriter) Write(b []byte) (int, error) { return w.pw.Write(b) }
 
-// Close ends the data and waits for the encrypted file to be committed.
+// Close ends the data and waits for the encrypted file to be committed. After
+// Close or Abort has run, it returns that first result.
 func (w *vaultWriter) Close() error {
-	w.pw.Close()
-	return <-w.done
+	w.once.Do(func() {
+		w.pw.Close()
+		w.err = <-w.done
+	})
+	return w.err
 }
 
 // Abort stops the write; the session removes its temp file and nothing
-// appears under the final name.
+// appears under the final name, and an existing file is left as it was. After
+// Close or Abort has run, it returns that first result.
 func (w *vaultWriter) Abort() error {
-	w.pw.CloseWithError(errAborted)
-	if err := <-w.done; err != nil && !errors.Is(err, errAborted) {
-		return err
-	}
-	return nil
+	w.once.Do(func() {
+		w.pw.CloseWithError(errAborted)
+		if err := <-w.done; err != nil && !errors.Is(err, errAborted) {
+			w.err = err
+		}
+	})
+	return w.err
 }
 
 // ctxReader fails reads once ctx is done, which cancels an encrypt in flight.
