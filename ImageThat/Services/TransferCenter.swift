@@ -98,6 +98,8 @@ extension SourceBridge: CopyBatchBridge {
 public final class TransferCenter: ObservableObject {
     /// Newest first.
     @Published public private(set) var batches: [TransferBatch] = []
+    /// Why the last call Go refused failed, for the app's error alert.
+    @Published public private(set) var lastError: String?
 
     private let bridge: CopyBatchBridge
     private var latest: [BatchStatus] = []
@@ -143,8 +145,13 @@ public final class TransferCenter: ObservableObject {
 
     /// Runs the failed files of a finished batch again, in place.
     public func retryFailed(_ id: String) {
-        // Go refuses only a running or unknown batch, which has no Retry button.
-        Task { try? await bridge.retryFailed(id: id) }
+        Task {
+            do {
+                try await bridge.retryFailed(id: id)
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
     }
 
     public func clearFinished() {

@@ -1501,6 +1501,32 @@ enum SourceUITest {
                 try? await bridge.delete(sourceID: openVault, path: "sub")
             }
 
+            // Plain to plain: a copy between sources, a move within one.
+            let otherPlain = scratch.appendingPathComponent("other-plain")
+            try fm.createDirectory(at: otherPlain, withIntermediateDirectories: true)
+            _ = try await bridge.add(typeID: "folder", values: ["path": otherPlain.path])
+            _ = try await bridge.loadRows()
+            if let plainID, let otherRow = row(otherPlain.path) {
+                let taken = state.handleTransferDrop(MediaTransfer(sourceID: plainID, path: "red.png"), to: SidebarItem(row: otherRow))
+                check("a drag onto another plain folder is taken", taken, "")
+                let copied = await wait { fm.fileExists(atPath: otherPlain.appendingPathComponent("red.png").path) }
+                check("a drag between plain folders copies the file",
+                      copied && fm.fileExists(atPath: plain.appendingPathComponent("red.png").path), "")
+            } else {
+                check("a second plain folder is listed", false, "")
+            }
+            if let plainID, let album = state.sidebarGroups.flatMap(\.items).first(where: { $0.sourceID == plainID })?
+                .children.first(where: { $0.name == "album" }) {
+                let moved = state.handleTransferDrop(MediaTransfer(sourceID: plainID, path: "green.png"), to: album)
+                check("a drag within a plain folder is taken", moved, "")
+                let landed = await wait { fm.fileExists(atPath: plain.appendingPathComponent("album/green.png").path) }
+                check("a drag within a plain folder moves the file",
+                      landed && !fm.fileExists(atPath: plain.appendingPathComponent("green.png").path), "")
+                try? fm.moveItem(at: plain.appendingPathComponent("album/green.png"), to: plain.appendingPathComponent("green.png"))
+            } else {
+                check("the album subfolder is in the sidebar", false, "")
+            }
+
             // A saved password opens silently, once the vault is locked.
             if let openVault { try await bridge.lock(sourceID: openVault) }
             _ = try await bridge.loadRows()
@@ -1580,7 +1606,7 @@ enum SourceUITest {
             check("a failed vault check browses nothing", blind.mediaSource == nil && !blind.isLoading && !blind.showVaultUnlock, "")
             try await bridge.remove(sourceID: staleID)
 
-            for path in [plain.path, vaultFolder.path, nesting.path] {
+            for path in [plain.path, vaultFolder.path, nesting.path, otherPlain.path] {
                 if let leftover = row(path) { try await bridge.remove(sourceID: leftover.sourceID) }
             }
         } catch {

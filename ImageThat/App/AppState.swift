@@ -85,6 +85,7 @@ public class AppState: ObservableObject {
     /// Unlocked vaults by vault ID.
     private var openVaults: [String: OpenVault] = [:]
     private var bridgeSubscription: AnyCancellable?
+    private var transferErrors: AnyCancellable?
     private var sourcesStartup: Task<Void, Never>?
     /// Finder asked for something, so launch does not open the last location.
     private var openedExternally = false
@@ -132,6 +133,9 @@ public class AppState: ObservableObject {
         GocryptfsNetworkCache.applyLimit()
         bridgeSubscription = bridge.$rows.combineLatest(bridge.$types).sink { [weak self] rows, types in
             self?.rebuildSidebar(rows: rows, types: types)
+        }
+        transferErrors = transfers.$lastError.compactMap { $0 }.sink { [weak self] message in
+            self?.errorMessage = message
         }
         NotificationCenter.default.addObserver(
             self,
@@ -629,14 +633,15 @@ public class AppState: ObservableObject {
         }
     }
 
-    /// An item dragged from the browser onto a row or subfolder. As before,
-    /// only an unlocked vault takes a drop, so nothing decrypted lands on
-    /// disk: within the same vault it is a move, from anywhere else a copy.
-    /// False when the drop was not taken.
+    /// An item dragged from the browser onto a row or subfolder: within one
+    /// source a move, across sources a copy. As before, an item from a vault
+    /// goes only into a vault, so nothing decrypted lands on disk. False when
+    /// the drop was not taken.
     @discardableResult
     public func handleTransferDrop(_ transfer: MediaTransfer, to sidebarItem: SidebarItem) -> Bool {
         guard let fromSource = transfer.sourceID, let fromPath = transfer.path,
-              let target = dropTarget(sidebarItem), openVaults[target.id] != nil else { return false }
+              let target = dropTarget(sidebarItem),
+              openVaults[fromSource] == nil || openVaults[target.id] != nil else { return false }
         let toPath = Self.joined(target.path, (fromPath as NSString).lastPathComponent)
         guard target.id == fromSource else {
             startCopies([CopyItem(fromSource: fromSource, fromPath: fromPath, toSource: target.id, toPath: toPath)],

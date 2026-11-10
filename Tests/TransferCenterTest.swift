@@ -11,6 +11,7 @@ enum TransferCenterTest {
         private let lock = NSLock()
         private var log: [String] = []
         var started: [[CopyItem]] = []
+        var refuseRetry = false
 
         var calls: [String] { lock.withLock { log } }
         private func record(_ call: String) { lock.withLock { log.append(call) } }
@@ -24,7 +25,10 @@ enum TransferCenterTest {
         }
         func batchCancel(id: String) async { record("cancel \(id)") }
         func cancelAll() async { record("cancelAll") }
-        func retryFailed(id: String) async throws { record("retry \(id)") }
+        func retryFailed(id: String) async throws {
+            record("retry \(id)")
+            if lock.withLock({ refuseRetry }) { throw SourceError(code: "", message: "source: batch \(id) is still running") }
+        }
         func clearFinished() async { record("clearFinished") }
     }
 
@@ -124,6 +128,15 @@ enum TransferCenterTest {
         check("a retry reports its finish too", shown, "\(finishes.count)")
         check("a retried batch keeps its destination", center.batches.first?.title == "2 files to Photos",
               center.batches.first?.title ?? "")
+
+        // A refused retry is reported, not dropped.
+        check("no error before a retry is refused", center.lastError == nil, center.lastError ?? "")
+        bridge.refuseRetry = true
+        center.retryFailed("batch-1")
+        shown = await settle { center.lastError != nil }
+        check("a refused Retry Failed reports why", shown && center.lastError == "source: batch batch-1 is still running",
+              center.lastError ?? "nothing")
+        bridge.refuseRetry = false
 
         // A batch that finished before its start returned still reports.
         bridge.statuses.send([status("batch-2", finished: true, [Item(State: "done")])])
