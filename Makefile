@@ -147,10 +147,11 @@ test: test-logic test-e2e
 # Copy the committed fixtures to the /tmp paths IntegrationTest reads.
 # The vault was made with the real gocryptfs (password: testpass123).
 test-fixtures:
-	rm -rf /tmp/imagethat-test-plain /tmp/imagethat-test
+	rm -rf /tmp/imagethat-test-plain /tmp/imagethat-test /tmp/imagethat-test-video
 	mkdir -p /tmp/imagethat-test
 	cp -R Tests/fixtures/plain /tmp/imagethat-test-plain
 	cp -R Tests/fixtures/vault /tmp/imagethat-test/vault
+	cp -R Tests/fixtures/video /tmp/imagethat-test-video
 
 # Run logic/integration tests
 test-logic: build web-build test-fixtures

@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import CLibGocryptfs
 
 /// A place files live, reached through the Go source layer: a folder, a Drive
 /// account, a server or a vault inside one of them. Decrypted data stays in
@@ -41,7 +42,8 @@ public final class GoSource: WritableMediaSource, OfflineCaching {
             case .dir, .other: return nil
             }
             let url = try itemURL(path: joined(currentPath, entry.name))
-            return MediaItem(name: entry.name, url: url, mediaType: mediaType)
+            return MediaItem(name: entry.name, url: url, mediaType: mediaType,
+                             contentType: entry.contentType.isEmpty ? nil : entry.contentType)
         }
     }
 
@@ -79,9 +81,18 @@ public final class GoSource: WritableMediaSource, OfflineCaching {
         return image
     }
 
-    /// Finished in Task 10, with a resource loader over `SourceReadAt`.
+    /// `item.url`'s custom scheme makes AVFoundation ask the resource loader
+    /// for bytes, which it reads through `SourceReadAt` into memory.
     public func createPlayerItem(for item: MediaItem) throws -> AVPlayerItem {
-        throw MediaError.failedToLoadVideo(item.name)
+        let path = path(of: item)
+        let loader = EncryptedResourceLoader(bridge: SourceFileReader(sourceID: sourceID, path: path),
+                                             relativePath: path, contentType: item.contentType)
+        let asset = AVURLAsset(url: item.url)
+        asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: "com.imagethat.sourceloader"))
+        let playerItem = AVPlayerItem(asset: asset)
+        // The resource loader's delegate is weak, so the item keeps it alive.
+        objc_setAssociatedObject(playerItem, "resourceLoader", loader, .OBJC_ASSOCIATION_RETAIN)
+        return playerItem
     }
 
     public func fileSize(for item: MediaItem) async throws -> Int64 {
@@ -146,7 +157,7 @@ public final class GoSource: WritableMediaSource, OfflineCaching {
         try await write(to: newPath) { writer in
             try await self.bridge.write(writer: writer, data: imageData)
         }
-        return MediaItem(name: name, url: try itemURL(path: newPath), mediaType: item.mediaType)
+        return MediaItem(name: name, url: try itemURL(path: newPath), mediaType: item.mediaType, contentType: item.contentType)
     }
 
     public func writeChunks<S: AsyncSequence>(_ chunks: S, to destinationPath: String, totalSize: Int64) async throws
@@ -218,6 +229,43 @@ public final class GoSource: WritableMediaSource, OfflineCaching {
 
     private func joined(_ directory: String, _ name: String) -> String {
         directory.isEmpty ? name : directory + "/" + name
+    }
+}
+
+/// One file for `EncryptedResourceLoader`. It opens on the first read, on the
+/// loader's background thread, and closes when the loader and every read in
+/// flight have let go of it.
+private final class SourceFileReader: EncryptedRangeReading, @unchecked Sendable {
+    private let sourceID: String
+    private let path: String
+    private let lock = NSLock()
+    private var file: Int64?
+
+    init(sourceID: String, path: String) {
+        self.sourceID = sourceID
+        self.path = path
+    }
+
+    deinit {
+        guard let file else { return }
+        DispatchQueue.global(qos: .utility).async { SourceCloseFile(file) }
+    }
+
+    func readRange(path: String, offset: Int64, length: Int32) throws -> Data {
+        try SourceBridge.readAtBlocking(file: try openedFile(), offset: offset, length: Int(length))
+    }
+
+    func fileSize(path: String) throws -> Int64 {
+        try SourceBridge.fileSizeBlocking(file: try openedFile())
+    }
+
+    private func openedFile() throws -> Int64 {
+        try lock.withLock {
+            if let file { return file }
+            let opened = try SourceBridge.openBlocking(sourceID: sourceID, path: path)
+            file = opened
+            return opened
+        }
     }
 }
 

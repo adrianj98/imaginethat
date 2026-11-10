@@ -138,4 +138,57 @@ public final class KeychainManager: @unchecked Sendable {
         let context = LAContext()
         return context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
     }
+
+    // MARK: - Connection credentials
+
+    /// Tokens and passwords of connections, as generic items under this
+    /// service with the key as the account. Vault passwords are not kept here:
+    /// they are in `PasswordStore`.
+    public func saveCredential(_ value: String, forKey key: String) throws {
+        let item = credentialQuery(key)
+        SecItemDelete(item as CFDictionary)
+
+        var addQuery = item
+        addQuery[kSecValueData as String] = Data(value.utf8)
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        guard status == errSecSuccess else {
+            throw KeychainError.saveFailed(status)
+        }
+    }
+
+    /// The credential saved under `key`, or nil if there is none.
+    public func credential(forKey key: String) throws -> String? {
+        var query = credentialQuery(key)
+        query[kSecReturnData as String] = true
+
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        switch status {
+        case errSecSuccess:
+            return (result as? Data).map { String(decoding: $0, as: UTF8.self) }
+        case errSecItemNotFound:
+            return nil
+        case errSecUserCanceled:
+            throw KeychainError.userCancelled
+        default:
+            throw KeychainError.retrievalFailed(status)
+        }
+    }
+
+    /// Removes the credential; a missing one is not an error.
+    public func deleteCredential(forKey key: String) throws {
+        let status = SecItemDelete(credentialQuery(key) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError.deleteFailed(status)
+        }
+    }
+
+    private func credentialQuery(_ key: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key
+        ]
+    }
 }

@@ -228,50 +228,59 @@ struct IntegrationTest {
 
 // MARK: - GoSource
 
-/// The stub host's secrets, standing in for the Keychain.
-private final class StubSecrets: @unchecked Sendable {
+/// Stands in for the Keychain, so these tests never touch the user's saved
+/// passwords or trigger Touch ID.
+final class FakeKeychain: SourceSecretKeychain, @unchecked Sendable {
     private let lock = NSLock()
-    private var values: [String: String] = [:]
+    private var masterKey: Data?
+    private var unlockFailure: Error?
+    private var unlockRefused = false
+    private var credentials: [String: String] = [:]
+    private var reads = 0
 
-    subscript(key: String) -> String? {
-        get { lock.withLock { values[key] } }
-        set { lock.withLock { values[key] = newValue } }
+    init(masterKey: Data? = nil) {
+        self.masterKey = masterKey
     }
 
-    var count: Int { lock.withLock { values.count } }
+    func setMasterKey(_ key: Data?) { lock.withLock { masterKey = key } }
+    /// `getMasterKey` throws this, as a cancelled Touch ID does.
+    func failUnlock(with error: Error?) { lock.withLock { unlockFailure = error } }
+    /// `getMasterKey` returns nil with the key still saved, as a failed Touch ID does.
+    func refuseUnlock(_ refused: Bool) { lock.withLock { unlockRefused = refused } }
+    var masterKeyReads: Int { lock.withLock { reads } }
+    var storedMasterKey: Data? { lock.withLock { masterKey } }
+    var credentialKeys: [String] { lock.withLock { Array(credentials.keys) } }
+
+    func hasMasterKey() -> Bool { lock.withLock { masterKey != nil } }
+
+    func getMasterKey() throws -> Data? {
+        try lock.withLock {
+            reads += 1
+            if let unlockFailure { throw unlockFailure }
+            return unlockRefused ? nil : masterKey
+        }
+    }
+
+    func saveMasterKey(_ key: Data) throws { lock.withLock { masterKey = key } }
+
+    func credential(forKey key: String) throws -> String? { lock.withLock { credentials[key] } }
+
+    func saveCredential(_ value: String, forKey key: String) throws { lock.withLock { credentials[key] = value } }
+
+    func deleteCredential(forKey key: String) throws { lock.withLock { credentials[key] = nil } }
 }
 
-private let stubSecrets = StubSecrets()
+private let managerMasterKey = Data(repeating: 7, count: 32)
+private let managerKeychain = FakeKeychain(masterKey: managerMasterKey)
+private let managerPasswords = PasswordStore(directory: GoSourceTest.scratch.appendingPathComponent("manager-passwords"), plaintextMode: { false })
 
-private func makeStubHost() -> SourceHost {
-    SourceHost(
-        ctx: nil,
-        secretGet: { _, key in
-            var result = DecryptResult()
-            guard let key, let value = stubSecrets[String(cString: key)] else { return result }
-            result.data = UnsafeMutableRawPointer(strdup(value))
-            result.size = Int64(value.utf8.count)
-            return result
-        },
-        secretSet: { _, key, value in
-            if let key, let value { stubSecrets[String(cString: key)] = String(cString: value) }
-            return nil
-        },
-        secretDelete: { _, key in
-            if let key { stubSecrets[String(cString: key)] = nil }
-            return nil
-        },
-        openURL: { _, _ in },
-        emit: { _, json in
-            if let json { SourceBridge.shared.emit(String(cString: json)) }
-        },
-        decodeImage: { _, _, _, _, _ in DecryptResult() },
-        decodeVideo: { _, _, _, _ in DecryptResult() }
-    )
+/// The app's real host, over a scratch password file and the fake Keychain.
+private func makeTestHost() -> SourceHost {
+    SourceHostAdapter.make(secrets: SourceSecrets(passwords: managerPasswords, keychain: managerKeychain))
 }
 
-/// `GoSource` and `SourceBridge` through the real library, with a stub host and
-/// the fixture folder and vault.
+/// `GoSource` and `SourceBridge` through the real library and the real host
+/// adapter, over the fixture folder and vault.
 enum GoSourceTest {
     typealias Check = (String, Bool, String) -> Void
 
@@ -292,6 +301,7 @@ enum GoSourceTest {
         let plain = scratch.appendingPathComponent("plain")
         do {
             try fm.createDirectory(at: scratch.appendingPathComponent("manager"), withIntermediateDirectories: true)
+            try fm.createDirectory(at: scratch.appendingPathComponent("manager-passwords"), withIntermediateDirectories: true)
             try fm.copyItem(at: URL(fileURLWithPath: "/tmp/imagethat-test-plain"), to: plain)
             try fm.createDirectory(at: plain.appendingPathComponent("album"), withIntermediateDirectories: true)
             try fm.createDirectory(at: plain.appendingPathComponent(".hidden"), withIntermediateDirectories: true)
@@ -299,7 +309,7 @@ enum GoSourceTest {
                             to: plain.appendingPathComponent("album/odd #1 100%?.png"))
             try Data("not media".utf8).write(to: plain.appendingPathComponent("notes.txt"))
 
-            try await bridge.managerInit(directory: scratch.appendingPathComponent("manager").path, host: makeStubHost())
+            try await bridge.managerInit(directory: scratch.appendingPathComponent("manager").path, host: makeTestHost())
             try await bridge.configureCache(directory: scratch.appendingPathComponent("cache").path, budgetBytes: 1 << 30)
             await bridge.restore()
         } catch {
@@ -309,7 +319,7 @@ enum GoSourceTest {
         check("set up the source manager", true, "")
 
         await expectError("a second init is refused", code: "exists", check) {
-            try await bridge.managerInit(directory: scratch.path, host: makeStubHost())
+            try await bridge.managerInit(directory: scratch.path, host: makeTestHost())
         }
 
         let folderID: String
@@ -333,6 +343,7 @@ enum GoSourceTest {
         await checkVault(bridge: bridge, check: check)
         await checkCacheEvents(bridge: bridge, check: check)
         await checkCacheJob(bridge: bridge, check: check)
+        await SourceAdapterTest.run(bridge: bridge, check: check)
     }
 
     static func checkErrorParsing(_ check: Check) {
@@ -552,12 +563,17 @@ enum GoSourceTest {
             check("a vault write reads back", back == marker, "got \(back.count)")
             try await vault.deleteItem(MediaItem(name: "gosource.bin", url: URL(string: "imagethat-source://\(vaultID)/gosource.bin")!, mediaType: .image))
 
+            await SourceAdapterTest.checkVaultVideo(bridge: bridge, vault: vault, vaultID: vaultID, vaultDir: vaultDir, check: check)
+
             try await bridge.lock(sourceID: vaultID)
-            check("save stores the vault password", stubSecrets.count == 1, "got \(stubSecrets.count)")
+            let saved = (try? managerPasswords.loadAll(masterKey: managerMasterKey)) ?? [:]
+            check("save stores the vault password under its path", saved == [vaultDir.path: "testpass123"], "got \(saved.keys)")
             let again = try await bridge.unlock(sourceID: parentID, root: "vault", password: "", save: false)
             let reopened = try await bridge.list(sourceID: again, path: "")
             check("an empty password uses the saved one", reopened.contains { $0.name == "hello.txt" }, "got \(reopened)")
             try await bridge.lock(sourceID: again)
+
+            await SourceAdapterTest.checkSavedVaultPassword(bridge: bridge, parentID: parentID, vaultDir: vaultDir, check: check)
         } catch {
             check("GoSource vault operations", false, "\(error)")
         }
@@ -733,5 +749,363 @@ enum GoSourceTest {
             try? await Task.sleep(for: .milliseconds(30))
         }
         return false
+    }
+}
+
+// MARK: - Swift adapters
+
+/// `SourceHostAdapter`, `ThumbDecoderAdapter` and video playback through a
+/// `GoSource`. Scratch stores only: nothing here reads the user's passwords.
+enum SourceAdapterTest {
+    typealias Check = (String, Bool, String) -> Void
+
+    static let scratch = GoSourceTest.scratch.appendingPathComponent("adapters")
+    static let videoFolder = URL(fileURLWithPath: "/tmp/imagethat-test-video")
+    static let masterKey = Data(repeating: 9, count: 32)
+
+    static func run(bridge: SourceBridge, check: Check) async {
+        print("\n--- Swift Adapter Tests ---")
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+
+        checkVaultKeys(check)
+        checkSecretFailures(check)
+        checkSecretWrites(check)
+        checkPlaintextMode(check)
+        checkConnectionCredentials(check)
+        checkRealKeychain(check)
+        checkImageDecoding(check)
+        await checkFolderVideo(bridge: bridge, check: check)
+        await checkContentTypeFromCaller(check)
+    }
+
+    static func makeStore(_ name: String, plaintext: Bool = false) -> PasswordStore {
+        let dir = scratch.appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return PasswordStore(directory: dir, plaintextMode: { plaintext })
+    }
+
+    static func makeHost(_ store: PasswordStore, _ keychain: FakeKeychain) -> SourceHost {
+        SourceHostAdapter.make(secrets: SourceSecrets(passwords: store, keychain: keychain))
+    }
+
+    static func secretGet(_ host: SourceHost, _ key: String) -> (value: String?, error: String?) {
+        let result = host.secretGet!(host.ctx, key)
+        defer { GocryptfsFreeDecryptResult(result) }
+        let value = result.data.flatMap { result.size > 0 ? String(decoding: Data(bytes: $0, count: Int(result.size)), as: UTF8.self) : nil }
+        return (value, result.error.map { String(cString: $0) })
+    }
+
+    static func secretSet(_ host: SourceHost, _ key: String, _ value: String) -> String? {
+        take(host.secretSet!(host.ctx, key, value))
+    }
+
+    static func secretDelete(_ host: SourceHost, _ key: String) -> String? {
+        take(host.secretDelete!(host.ctx, key))
+    }
+
+    static func take(_ error: UnsafeMutablePointer<CChar>?) -> String? {
+        guard let error else { return nil }
+        defer { free(error) }
+        return String(cString: error)
+    }
+
+    // MARK: Vault passwords
+
+    /// Every key shape `PasswordStore` already holds comes back unchanged.
+    static func checkVaultKeys(_ check: Check) {
+        let store = makeStore("keys")
+        let keychain = FakeKeychain(masterKey: masterKey)
+        let host = makeHost(store, keychain)
+        let keys = ["/Users/someone/Vaults/holiday", "gdrive://1AbCdEf", "https://photos.example.com:8443/vault/abc"]
+        for key in keys {
+            try? store.save(password: "pw for \(key)", forVault: key, masterKey: masterKey)
+        }
+        for key in keys {
+            let got = secretGet(host, key)
+            check("secretGet reads the saved password for \(key)", got.value == "pw for \(key)" && got.error == nil, "got \(got)")
+        }
+        let reads = keychain.masterKeyReads
+        check("the master key is read through the Keychain once", reads == 1, "got \(reads)")
+
+        let missing = secretGet(host, "/no/such/vault")
+        check("no saved password is empty, not an error", missing.value == nil && missing.error == nil, "got \(missing)")
+
+        let emptyKeychain = FakeKeychain()
+        let nothing = secretGet(makeHost(makeStore("empty"), emptyKeychain), "/a/vault")
+        check("no saved passwords is empty, not an error", nothing.value == nil && nothing.error == nil, "got \(nothing)")
+        check("no saved passwords asks for no Touch ID", emptyKeychain.masterKeyReads == 0, "got \(emptyKeychain.masterKeyReads)")
+    }
+
+    /// A store that could not be read is an error, never "nothing saved".
+    static func checkSecretFailures(_ check: Check) {
+        let store = makeStore("failures")
+        try? store.save(password: "pw", forVault: "/a/vault", masterKey: masterKey)
+
+        let cancelling = FakeKeychain(masterKey: masterKey)
+        cancelling.failUnlock(with: KeychainError.userCancelled)
+        let cancelled = secretGet(makeHost(store, cancelling), "/a/vault")
+        check("a cancelled Touch ID is a coded error", cancelled.value == nil && cancelled.error == "cancelled: Authentication cancelled",
+              "got \(cancelled)")
+        check("the code parses on the Swift side", SourceError(parsing: cancelled.error ?? "").code == "cancelled", "")
+
+        let refusing = FakeKeychain(masterKey: masterKey)
+        refusing.refuseUnlock(true)
+        let refused = secretGet(makeHost(store, refusing), "/a/vault")
+        check("a failed Touch ID is an error", refused.value == nil && refused.error != nil, "got \(refused)")
+
+        let wrongKey = FakeKeychain(masterKey: Data(repeating: 1, count: 32))
+        let unreadable = secretGet(makeHost(store, wrongKey), "/a/vault")
+        check("an unreadable password file is an error", unreadable.value == nil && unreadable.error != nil, "got \(unreadable)")
+
+        let wrongKeyHost = makeHost(store, wrongKey)
+        check("a delete that cannot read the file fails", secretDelete(wrongKeyHost, "/a/vault") != nil, "")
+        check("a save that cannot read the file fails", secretSet(wrongKeyHost, "/b/vault", "pw2") != nil, "")
+        let kept = (try? store.loadAll(masterKey: masterKey)) ?? [:]
+        check("a failed write leaves the password file as it was", kept == ["/a/vault": "pw"], "got \(kept.keys)")
+
+        let cancelDelete = secretDelete(makeHost(store, cancelling), "/a/vault")
+        check("a cancelled Touch ID fails a delete", cancelDelete?.hasPrefix("cancelled: ") == true, "got \(String(describing: cancelDelete))")
+        let stillThere = (try? store.loadAll(masterKey: masterKey)) ?? [:]
+        check("a cancelled delete removes nothing", stillThere == ["/a/vault": "pw"], "got \(stillThere.keys)")
+    }
+
+    static func checkSecretWrites(_ check: Check) {
+        let store = makeStore("writes")
+        let keychain = FakeKeychain()
+        let host = makeHost(store, keychain)
+
+        check("secretSet succeeds with no master key yet", secretSet(host, "/a/vault", "first") == nil, "")
+        guard let created = keychain.storedMasterKey else {
+            check("secretSet creates the master key", false, "")
+            return
+        }
+        check("secretSet creates a 32-byte master key", created.count == 32, "got \(created.count)")
+        check("secretSet goes through PasswordStore", (try? store.loadAll(masterKey: created)) == ["/a/vault": "first"], "")
+        check("secretSet keeps other passwords", secretSet(host, "gdrive://2", "second") == nil, "")
+        check("secretGet reads what secretSet wrote", secretGet(host, "gdrive://2").value == "second", "")
+
+        check("secretDelete on a missing key succeeds", secretDelete(host, "/no/such/vault") == nil, "")
+        check("deleting a missing key removes nothing", (try? store.loadAll(masterKey: created))?.count == 2, "")
+        check("secretDelete removes the key", secretDelete(host, "gdrive://2") == nil, "")
+        let left = (try? store.loadAll(masterKey: created)) ?? [:]
+        check("only that key goes", left == ["/a/vault": "first"], "got \(left.keys)")
+    }
+
+    static func checkPlaintextMode(_ check: Check) {
+        let store = makeStore("plaintext", plaintext: true)
+        let keychain = FakeKeychain()
+        let host = makeHost(store, keychain)
+        try? store.save(password: "plain", forVault: "/a/vault")
+
+        check("plaintext mode reads a saved password", secretGet(host, "/a/vault").value == "plain", "")
+        check("plaintext mode saves", secretSet(host, "/b/vault", "plain2") == nil && (try? store.loadAll())?["/b/vault"] == "plain2", "")
+        check("plaintext mode deletes", secretDelete(host, "/b/vault") == nil && (try? store.loadAll())?["/b/vault"] == nil, "")
+        check("plaintext mode needs no master key", keychain.masterKeyReads == 0 && keychain.storedMasterKey == nil, "")
+    }
+
+    static func checkConnectionCredentials(_ check: Check) {
+        let store = makeStore("credentials")
+        let keychain = FakeKeychain(masterKey: masterKey)
+        let host = makeHost(store, keychain)
+        let keys = ["source/abc/accessPassword", "googleDrive/refreshToken"]
+
+        for key in keys {
+            check("secretSet stores \(key)", secretSet(host, key, "token") == nil, "")
+            check("secretGet reads \(key)", secretGet(host, key).value == "token", "")
+        }
+        check("credentials go in the Keychain under the key", Set(keychain.credentialKeys) == Set(keys), "got \(keychain.credentialKeys)")
+        check("credentials stay out of the password file", !store.hasPasswords, "")
+        check("credentials need no Touch ID", keychain.masterKeyReads == 0, "got \(keychain.masterKeyReads)")
+        for key in keys {
+            check("secretDelete removes \(key)", secretDelete(host, key) == nil && secretGet(host, key).value == nil, "")
+        }
+        check("secretDelete on a missing credential succeeds", secretDelete(host, keys[0]) == nil, "")
+        check("a missing credential is empty, not an error", secretGet(host, keys[1]).error == nil, "")
+    }
+
+    /// One real item, removed again: the Keychain calls behind connection credentials.
+    static func checkRealKeychain(_ check: Check) {
+        let keychain = KeychainManager.shared
+        let key = "source/imagethat-integration-test/token"
+        do {
+            try keychain.saveCredential("one", forKey: key)
+            try keychain.saveCredential("two", forKey: key)
+            let read = try keychain.credential(forKey: key)
+            check("the Keychain keeps the latest credential", read == "two", "got \(String(describing: read))")
+            try keychain.deleteCredential(forKey: key)
+            let gone = try keychain.credential(forKey: key)
+            check("a deleted credential is gone", gone == nil, "got \(String(describing: gone))")
+            try keychain.deleteCredential(forKey: key)
+            check("deleting a missing credential succeeds", true, "")
+        } catch {
+            try? keychain.deleteCredential(forKey: key)
+            check("Keychain credentials", false, "\(error)")
+        }
+    }
+
+    // MARK: Decoding
+
+    static func checkJPEG(_ name: String, _ data: Data?, maxEdge: Int, _ check: Check) {
+        guard let data else {
+            check(name, false, "no bytes")
+            return
+        }
+        let isJPEG = data.starts(with: [0xFF, 0xD8, 0xFF])
+        let properties = CGImageSourceCreateWithData(data as CFData, nil)
+            .flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
+        let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
+        let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
+        check(name, isJPEG && width > 0 && height > 0 && max(width, height) <= maxEdge, "jpeg=\(isJPEG) \(width)x\(height)")
+    }
+
+    static func checkImageDecoding(_ check: Check) {
+        guard let png = try? Data(contentsOf: URL(fileURLWithPath: "/tmp/imagethat-test-plain/red.png")) else {
+            check("read the image fixture", false, "")
+            return
+        }
+        checkJPEG("ThumbDecoderAdapter makes a JPEG of an image", ThumbDecoderAdapter.decodeImage(png, ext: "png", maxEdge: 16), maxEdge: 16, check)
+
+        let host = makeHost(makeStore("decode"), FakeKeychain())
+        func viaCallback(_ bytes: Data) -> (Data?, String?) {
+            let result = bytes.withUnsafeBytes { host.decodeImage!(host.ctx, $0.baseAddress, Int64($0.count), "png", 16) }
+            defer { GocryptfsFreeDecryptResult(result) }
+            return (result.data.map { Data(bytes: $0, count: Int(result.size)) }, result.error.map { String(cString: $0) })
+        }
+        checkJPEG("the decodeImage callback returns a JPEG", viaCallback(png).0, maxEdge: 16, check)
+        let garbage = viaCallback(Data("not an image".utf8))
+        check("an undecodable image has no preview and no error", garbage.0 == nil && garbage.1 == nil, "got \(garbage)")
+    }
+
+    static func checkFolderVideo(bridge: SourceBridge, check: Check) async {
+        func openFiles() -> Int { (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? 0 }
+        do {
+            let folderID = try await bridge.add(typeID: "folder", values: ["path": videoFolder.path])
+            let source = await GoSource.make(sourceID: folderID, name: "video")
+            let items = try await source.listMedia()
+            guard let clip = items.first(where: { $0.name == "clip.mp4" }) else {
+                check("the video fixture is listed", false, "got \(items.map(\.name))")
+                return
+            }
+            check("a listed video carries its content type", clip.contentType == "video/mp4", "got \(String(describing: clip.contentType))")
+
+            let file = try await bridge.open(sourceID: folderID, path: clip.name)
+            checkJPEG("ThumbDecoderAdapter makes a JPEG of a video", ThumbDecoderAdapter.decodeVideo(file: file, ext: "mp4", maxEdge: 32), maxEdge: 32, check)
+            await bridge.closeFile(file)
+
+            let viaGo = try await bridge.thumbnail(sourceID: folderID, path: clip.name, maxEdge: 32)
+            checkJPEG("Go gets a video thumbnail through the decodeVideo callback", viaGo, maxEdge: 32, check)
+
+            let before = openFiles()
+            await expectReady("createPlayerItem for a fixture video becomes ready", try source.createPlayerItem(for: clip), check)
+            let closed = await SlowVideoTest.waitUntil(10) { openFiles() <= before }
+            check("the player's file is closed when it is released", closed, "before=\(before) now=\(openFiles())")
+
+            try await bridge.remove(sourceID: folderID)
+        } catch {
+            check("video through a GoSource", false, "\(error)")
+        }
+    }
+
+    /// Plays in the vault as `checkFolderVideo` does on a folder, leaving no plaintext behind.
+    static func checkVaultVideo(bridge: SourceBridge, vault: GoSource, vaultID: String, vaultDir: URL, check: Check) async {
+        do {
+            let bytes = try Data(contentsOf: videoFolder.appendingPathComponent("clip.mp4"))
+            try await vault.writeChunks(GoSourceTest.chunks(of: bytes), to: "clip.mp4", totalSize: Int64(bytes.count))
+            guard let clip = try await vault.listMedia().first(where: { $0.name == "clip.mp4" }) else {
+                check("the vault lists the video", false, "")
+                return
+            }
+            let viaGo = try await bridge.thumbnail(sourceID: vaultID, path: clip.name, maxEdge: 32)
+            checkJPEG("a vault video gets a thumbnail through Go", viaGo, maxEdge: 32, check)
+            await expectReady("createPlayerItem for a fixture vault video becomes ready", try vault.createPlayerItem(for: clip), check)
+
+            let leaks = GoSourceTest.filesContaining(bytes, under: [vaultDir, GoSourceTest.scratch])
+            check("playing a vault video leaves no plaintext on disk", leaks.isEmpty, "found in \(leaks)")
+            try await vault.deleteItem(clip)
+        } catch {
+            check("video in a vault", false, "\(error)")
+        }
+    }
+
+    /// Passwords saved before this change, found through the key Go computes.
+    static func checkSavedVaultPassword(bridge: SourceBridge, parentID: String, vaultDir: URL, check: Check) async {
+        managerPasswords.deleteAll()
+        await expectNoSavedPassword(bridge: bridge, parentID: parentID, check: check)
+
+        do {
+            try managerPasswords.save(password: "testpass123", forVault: vaultDir.path, masterKey: managerMasterKey)
+            let vaultID = try await bridge.unlock(sourceID: parentID, root: "vault", password: "", save: false)
+            let entries = try await bridge.list(sourceID: vaultID, path: "")
+            check("a password saved through PasswordStore opens the vault", entries.contains { $0.name == "hello.txt" }, "got \(entries.map(\.name))")
+            try await bridge.lock(sourceID: vaultID)
+        } catch {
+            check("a password saved through PasswordStore opens the vault", false, "\(error)")
+        }
+
+        managerKeychain.setMasterKey(nil) // drops the key the adapter is holding
+        await expectNoSavedPassword(bridge: bridge, parentID: parentID, check: check)
+        managerKeychain.setMasterKey(managerMasterKey)
+        managerKeychain.failUnlock(with: KeychainError.userCancelled)
+        await GoSourceTest.expectError("a cancelled Touch ID reaches the caller with its code", code: "cancelled", check) {
+            _ = try await bridge.unlock(sourceID: parentID, root: "vault", password: "", save: false)
+        }
+        managerKeychain.failUnlock(with: nil)
+    }
+
+    static func expectNoSavedPassword(bridge: SourceBridge, parentID: String, check: Check) async {
+        await GoSourceTest.expectError("nothing saved asks for the password", code: "wrong_password", check) {
+            _ = try await bridge.unlock(sourceID: parentID, root: "vault", password: "", save: false)
+        }
+    }
+
+    // MARK: Playback
+
+    static func expectReady(_ name: String, _ make: @autoclosure () throws -> AVPlayerItem, _ check: Check) async {
+        do {
+            let status = await becomesReady(try make())
+            check(name, status.0 == .readyToPlay, "status=\(status.0.rawValue) error=\(String(describing: status.1))")
+        } catch {
+            check(name, false, "\(error)")
+        }
+    }
+
+    @MainActor
+    static func becomesReady(_ item: AVPlayerItem) async -> (AVPlayerItem.Status, Error?) {
+        let player = AVPlayer(playerItem: item)
+        player.isMuted = true
+        _ = await SlowVideoTest.waitUntil(30) { item.status != .unknown }
+        let result = (item.status, item.error)
+        player.replaceCurrentItem(with: nil)
+        return result
+    }
+
+    /// An extension the system does not know plays on the caller's type alone.
+    static func checkContentTypeFromCaller(_ check: Check) async {
+        guard let bytes = try? Data(contentsOf: videoFolder.appendingPathComponent("clip.mp4")) else {
+            check("read the video fixture", false, "")
+            return
+        }
+        let loader = EncryptedResourceLoader(bridge: MemoryRangeReader(bytes), relativePath: "clip.insv", contentType: "video/mp4")
+        let asset = AVURLAsset(url: URL(string: "imagethat-test://memory/clip.insv")!)
+        asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: "com.imagethat.test.contenttype"))
+        await expectReady("the caller's content type plays an unknown extension", AVPlayerItem(asset: asset), check)
+        withExtendedLifetime(loader) {}
+    }
+}
+
+private final class MemoryRangeReader: EncryptedRangeReading, @unchecked Sendable {
+    private let bytes: Data
+
+    init(_ bytes: Data) {
+        self.bytes = bytes
+    }
+
+    func readRange(path: String, offset: Int64, length: Int32) throws -> Data {
+        bytes.subdata(in: Int(offset)..<min(Int(offset) + Int(length), bytes.count))
+    }
+
+    func fileSize(path: String) throws -> Int64 {
+        Int64(bytes.count)
     }
 }

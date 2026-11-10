@@ -350,31 +350,50 @@ public final class SourceBridge: ObservableObject, @unchecked Sendable {
 
     /// Returns a file handle for `readAt`, `fileSize` and `closeFile`.
     public func open(sourceID: String, path: String) async throws -> Int64 {
-        try await runHandle { SourceOpen(sourceID, path, $0) }
+        try await runThrowing { try Self.openBlocking(sourceID: sourceID, path: path) }
     }
 
     /// Up to `length` bytes into memory; shorter only at the end of the file.
     public func readAt(file: Int64, offset: Int64, length: Int) async throws -> Data {
-        try await runThrowing {
-            var buffer = Data(count: length)
-            var failure: UnsafeMutablePointer<CChar>?
-            let count = buffer.withUnsafeMutableBytes {
-                SourceReadAt(file, offset, $0.baseAddress, Int64($0.count), &failure)
-            }
-            guard count >= 0 else { throw Self.takeError(failure) }
-            buffer.count = Int(count)
-            return buffer
-        }
+        try await runThrowing { try Self.readAtBlocking(file: file, offset: offset, length: length) }
     }
 
     public func fileSize(file: Int64) async throws -> Int64 {
-        let size = await run { SourceFileSize(file) }
-        guard size >= 0 else { throw SourceError(code: "", message: "source: no open file \(file)") }
-        return size
+        try await runThrowing { try Self.fileSizeBlocking(file: file) }
     }
 
     public func closeFile(_ file: Int64) async {
         await run { SourceCloseFile(file) }
+    }
+
+    // MARK: Reading on the calling thread
+
+    // For the video loader and decoder, which make synchronous reads from
+    // threads of their own. These can wait on Touch ID or the network, so they
+    // must never run on the main thread.
+
+    static func openBlocking(sourceID: String, path: String) throws -> Int64 {
+        var failure: UnsafeMutablePointer<CChar>?
+        let handle = SourceOpen(sourceID, path, &failure)
+        guard handle >= 0 else { throw takeError(failure) }
+        return handle
+    }
+
+    static func readAtBlocking(file: Int64, offset: Int64, length: Int) throws -> Data {
+        var buffer = Data(count: length)
+        var failure: UnsafeMutablePointer<CChar>?
+        let count = buffer.withUnsafeMutableBytes {
+            SourceReadAt(file, offset, $0.baseAddress, Int64($0.count), &failure)
+        }
+        guard count >= 0 else { throw takeError(failure) }
+        buffer.count = Int(count)
+        return buffer
+    }
+
+    static func fileSizeBlocking(file: Int64) throws -> Int64 {
+        let size = SourceFileSize(file)
+        guard size >= 0 else { throw SourceError(code: "", message: "source: no open file \(file)") }
+        return size
     }
 
     /// A JPEG preview, or nil when the file has none.

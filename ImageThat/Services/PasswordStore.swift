@@ -9,6 +9,7 @@ public final class PasswordStore: @unchecked Sendable {
 
     private let encryptedFileURL: URL
     private let plaintextFileURL: URL
+    private let plaintextMode: @Sendable () -> Bool
 
     /// When true, passwords are stored as plain JSON (no encryption, no Touch ID needed).
     /// Set via Preferences → Security → "Store passwords without encryption".
@@ -17,21 +18,29 @@ public final class PasswordStore: @unchecked Sendable {
         set { AppSettings.shared.set(newValue, forKey: "imagethat_passwords_plaintext") }
     }
 
-    private init() {
-        let dir = AppPaths.passwordsDir
-        encryptedFileURL = dir.appendingPathComponent("vault-passwords.enc")
-        plaintextFileURL = dir.appendingPathComponent("vault-passwords.json")
+    private convenience init() {
+        self.init(directory: AppPaths.passwordsDir)
     }
 
+    /// A store in `directory`, which must exist. The app uses `shared`.
+    public init(directory: URL, plaintextMode: @escaping @Sendable () -> Bool = { PasswordStore.encryptionDisabled }) {
+        encryptedFileURL = directory.appendingPathComponent("vault-passwords.enc")
+        plaintextFileURL = directory.appendingPathComponent("vault-passwords.json")
+        self.plaintextMode = plaintextMode
+    }
+
+    /// Whether this store keeps passwords as plain JSON; `encryptionDisabled` for the app's.
+    public var isPlaintext: Bool { plaintextMode() }
+
     private var activeFileURL: URL {
-        Self.encryptionDisabled ? plaintextFileURL : encryptedFileURL
+        isPlaintext ? plaintextFileURL : encryptedFileURL
     }
 
     // MARK: - Public API
 
     /// Load all vault passwords. masterKey is ignored when encryption is disabled.
     public func loadAll(masterKey: Data? = nil) throws -> [String: String] {
-        if Self.encryptionDisabled {
+        if isPlaintext {
             return try loadPlaintext()
         }
         guard let masterKey else { return [:] }
@@ -91,7 +100,7 @@ public final class PasswordStore: @unchecked Sendable {
 
     private func writeAll(_ passwords: [String: String], masterKey: Data?) throws {
         let json = try JSONSerialization.data(withJSONObject: passwords, options: .sortedKeys)
-        if Self.encryptionDisabled {
+        if isPlaintext {
             try json.write(to: plaintextFileURL, options: .atomic)
         } else {
             guard let masterKey else { throw PasswordStoreError.encryptionFailed }
