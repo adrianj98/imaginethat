@@ -43,9 +43,13 @@ func MarkVaultRoots(ctx context.Context, s Source, dir string, entries []Entry) 
 }
 
 // Unlock opens the vault at root in s and returns it as a Source of its own.
+// A source that implements Unlocker does it itself.
 // The vault is writable only when s's storage for it is, and always passes
 // caching through to the storage. Closing it ends the session, not s.
 func Unlock(ctx context.Context, s Source, root, password string) (Source, error) {
+	if u, ok := s.(Unlocker); ok {
+		return u.Unlock(ctx, root, password)
+	}
 	vs, ok := s.(VaultStorage)
 	if !ok {
 		return nil, fmt.Errorf("%w: this source cannot hold a vault", vault.ErrInvalidPath)

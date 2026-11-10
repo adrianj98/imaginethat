@@ -118,6 +118,12 @@ type VaultStorage interface {
 	VaultKey(root string) string
 }
 
+// Unlocker is implemented by sources that unlock a vault their own way, such
+// as a server that decrypts it. Unlock prefers it over VaultStorage.
+type Unlocker interface {
+	Unlock(ctx context.Context, root, password string) (Source, error)
+}
+
 // Cacher is implemented by sources that keep files for offline use.
 type Cacher interface {
 	Cache(ctx context.Context, path string, opts xfer.Options) error

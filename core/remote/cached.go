@@ -29,9 +29,7 @@ func (c *Client) OpenVaultCached(ctx context.Context, vaultID, password string, 
 	if !c.LoggedIn() {
 		return nil, ErrLoginRequired
 	}
-	raw := &RawFS{c: c, vaultID: vaultID}
-	cfs := cachefs.NewWrite(raw, ranges, c.base.String()+"\x00"+vaultID+"\x00", PermanentErrors...)
-	s, err := vault.Open(cfs, password)
+	s, err := vault.Open(c.VaultFS(vaultID, ranges), password)
 	if errors.Is(err, vault.ErrWrongPassword) {
 		return nil, ErrWrongPassword
 	}
@@ -39,6 +37,17 @@ func (c *Client) OpenVaultCached(ctx context.Context, vaultID, password string, 
 		return nil, ErrNotFound
 	}
 	return s, err
+}
+
+// VaultFS is the storage of a vault on a client-decrypt server: its
+// ciphertext endpoints, behind the read-through cache when ranges is set.
+// Unlike OpenVault it does not check Login; the vault opened over it does.
+func (c *Client) VaultFS(vaultID string, ranges *cache.Ranges) vault.WriteVFS {
+	raw := &RawFS{c: c, vaultID: vaultID}
+	if ranges == nil {
+		return raw
+	}
+	return cachefs.NewWrite(raw, ranges, c.base.String()+"\x00"+vaultID+"\x00", PermanentErrors...)
 }
 
 // Stat is a file's cache version: its gocryptfs header and its size, in one

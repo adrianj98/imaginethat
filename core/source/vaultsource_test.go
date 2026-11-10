@@ -371,3 +371,27 @@ func TestVaultAbortKeepsOriginal(t *testing.T) {
 		t.Errorf("after Abort the file holds %q, want %q", got, "original")
 	}
 }
+
+// unlocking is a fake that unlocks vaults itself.
+type unlocking struct {
+	*fake
+	gotRoot, gotPassword string
+	result               source.Source
+}
+
+func (u *unlocking) Unlock(_ context.Context, root, password string) (source.Source, error) {
+	u.gotRoot, u.gotPassword = root, password
+	return u.result, nil
+}
+
+func TestUnlockPrefersUnlocker(t *testing.T) {
+	want := newFake()
+	u := &unlocking{fake: newFake(), result: want}
+	got, err := source.Unlock(context.Background(), u, "v", "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != source.Source(want) || u.gotRoot != "v" || u.gotPassword != "pw" {
+		t.Errorf("Unlock = %v with root %q password %q", got, u.gotRoot, u.gotPassword)
+	}
+}
