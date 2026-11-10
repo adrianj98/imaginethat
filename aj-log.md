@@ -720,3 +720,10 @@ User direction: vaults sit one level above the transport so any source can have 
 ## 2026-11-09 — Plan: pluggable sources in Go
 - **docs/superpowers/plans/2026-11-09-pluggable-sources.md:** 14-task plan for the approved spec. It adds three optional capabilities the spec didn't list (`Cacher`, `Thumbnailer`, `VaultStorage.VaultKey`), because the old sources have offline caching, Drive thumbnails and saved-password keys that must keep working.
 - **Not checked:** nothing is built yet.
+
+## 2026-11-09 — Task 1: source contract, registry and contract suite
+- **core/source/source.go, media.go, registry.go:** the `core/source` contract (`Type`, `Source`, `Writer`, `VaultStorage`, `Cacher`, `Thumbnailer`, `Actions`, `Host`), `Classify` with the extension lists copied from `SupportedFormats.swift`, and the type registry. *Why:* every source type and the vault layer build on this one contract; Go now decides what counts as media.
+- **core/source/sourcetest/sourcetest.go:** shared `Run` suite (list, open size, ReadAt edges, missing path is `not_found`, writer round-trip) plus `Seed`/`Seeder`. *Why:* each later source proves the contract with the same tests. It imports only `core/source`, `errcode` and the standard library.
+- **core/source/*_test.go:** in-memory fake (with and without `Writer`), `TestClassify`, `TestRegistry`.
+- **core/Makefile:** `./source/...` added to `test` and `test-short`.
+- **Not checked:** nothing uses the contract yet. `make deps` was run to create the git-ignored `core/internal/gocryptfs`.
