@@ -716,3 +716,7 @@ User direction: vaults sit one level above the transport so any source can have 
 - **docs/superpowers/specs/2026-11-09-pluggable-sources-design.md:** new spec. A `core/source` contract, vaults as a Source wrapped around a Source, Go-described setup fields and actions drawn by one Swift UI, Go copy batches.
 - **docs/superpowers/specs/2026-11-09-add-source-design.md:** removed, replaced by the above.
 - **Not checked:** nothing is built yet, this is a design only.
+
+## 2026-11-09 — Plan: pluggable sources in Go
+- **docs/superpowers/plans/2026-11-09-pluggable-sources.md:** 14-task plan for the approved spec. It adds three optional capabilities the spec didn't list (`Cacher`, `Thumbnailer`, `VaultStorage.VaultKey`), because the old sources have offline caching, Drive thumbnails and saved-password keys that must keep working.
+- **Not checked:** nothing is built yet.
