@@ -710,3 +710,9 @@ User request: make each file source pluggable and added the same way, then an X5
 ## 2026-11-09 — Rule: all plumbing is in Go
 User request: "put in claude md all plumbing is in go".
 - **CLAUDE.md:** new rule, all plumbing is in Go under `core/`, Swift is UI only. *Why:* the user wants the pluggable-sources work, and everything after it, built this way.
+
+## 2026-11-09 — Design: pluggable sources in Go
+User direction: vaults sit one level above the transport so any source can have one, all plumbing is in Go, everything moves at once, no backwards compatibility, each source's plumbing can be custom.
+- **docs/superpowers/specs/2026-11-09-pluggable-sources-design.md:** new spec. A `core/source` contract, vaults as a Source wrapped around a Source, Go-described setup fields and actions drawn by one Swift UI, Go copy batches.
+- **docs/superpowers/specs/2026-11-09-add-source-design.md:** removed, replaced by the above.
+- **Not checked:** nothing is built yet, this is a design only.
