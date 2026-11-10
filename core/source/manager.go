@@ -79,6 +79,9 @@ type Manager struct {
 	vaults     map[string]*openVault
 	offline    map[string]bool // result of the latest availability check
 	connecting map[string]bool
+
+	copies copyState
+	thumbs thumbState
 }
 
 type location struct {
@@ -569,8 +572,10 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	}
 	m.saved, m.last = kept, last
 	var closers []Source
+	affected := []string{id}
 	for vid, v := range m.vaults {
 		if v.parent == id {
+			affected = append(affected, vid)
 			closers = append(closers, v.src)
 			delete(m.vaults, vid)
 		}
@@ -582,9 +587,11 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	delete(m.offline, id)
 	m.mu.Unlock()
 
+	m.cancelCopies(affected)
 	for _, c := range closers {
 		c.Close()
 	}
+	m.closeThumbs(affected)
 	var err error
 	if t, ok := Lookup(sv.TypeID); ok {
 		for _, f := range t.Fields() {
@@ -681,7 +688,9 @@ func (m *Manager) LockVault(id string) error {
 	if !ok {
 		return fmt.Errorf("source: no unlocked vault %s", id)
 	}
+	m.cancelCopies([]string{id})
 	err := v.src.Close()
+	m.closeThumbs([]string{id})
 	m.changed(v.parent)
 	return err
 }

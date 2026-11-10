@@ -124,16 +124,14 @@ func (v *writableVault) Rename(_ context.Context, from, to string) error {
 	return v.sess.Move(from, to)
 }
 
-// Create makes the file's missing parent folders, then returns a writer whose
-// bytes are encrypted as they arrive and streamed to the storage. Nothing
-// decrypted is buffered whole or written anywhere.
-func (v *writableVault) Create(ctx context.Context, p string) (io.WriteCloser, error) {
+// prepare cleans p and makes the file's missing parent folders.
+func (v *writableVault) prepare(p string) (string, error) {
 	clean, err := vault.CleanPath(p)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if clean == "" {
-		return nil, fmt.Errorf("%w: no file name", vault.ErrInvalidPath)
+		return "", fmt.Errorf("%w: no file name", vault.ErrInvalidPath)
 	}
 	dir := ""
 	for _, part := range strings.Split(path.Dir(clean), "/") {
@@ -142,8 +140,32 @@ func (v *writableVault) Create(ctx context.Context, p string) (io.WriteCloser, e
 		}
 		dir = path.Join(dir, part)
 		if err := v.sess.Mkdir(dir); err != nil && !errors.Is(err, vault.ErrExists) {
-			return nil, err
+			return "", err
 		}
+	}
+	return clean, nil
+}
+
+// copyIn copies the file open yields into the vault at p, encrypting as it
+// streams, with retries and resume (see vault.Session.CopyIn).
+func (v *writableVault) copyIn(ctx context.Context, p string, open xfer.Opener, opts xfer.Options) (int64, error) {
+	clean, err := v.prepare(p)
+	if err != nil {
+		return 0, err
+	}
+	return v.sess.CopyIn(ctx, clean, open, opts)
+}
+
+// session is the vault session behind a source made by Unlock.
+func (v *vaultSource) session() *vault.Session { return v.sess }
+
+// Create makes the file's missing parent folders, then returns a writer whose
+// bytes are encrypted as they arrive and streamed to the storage. Nothing
+// decrypted is buffered whole or written anywhere.
+func (v *writableVault) Create(ctx context.Context, p string) (io.WriteCloser, error) {
+	clean, err := v.prepare(p)
+	if err != nil {
+		return nil, err
 	}
 	pr, pw := io.Pipe()
 	w := &vaultWriter{pw: pw, done: make(chan error, 1)}
