@@ -28,11 +28,11 @@ struct ImageThatApp: App {
                 Divider()
 
                 Button("Connect Google Drive...") {
-                    appState.showGoogleDriveSetup = true
+                    appState.beginSetup(typeID: "googleDrive")
                 }
 
                 Button("Connect to Server...") {
-                    appState.showAddServer = true
+                    appState.beginSetup(typeID: "server")
                 }
                 .keyboardShortcut("k", modifiers: .command)
             }

@@ -616,6 +616,11 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 				}
 			}
 		}
+		if f, ok := t.(Forgetter); ok {
+			if derr := f.Forget(m.host); derr != nil && err == nil {
+				err = derr
+			}
+		}
 	}
 	m.changed(id)
 	return err

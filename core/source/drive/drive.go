@@ -85,6 +85,10 @@ func (t *Type) Connect(ctx context.Context, cfg source.Config, host source.Host)
 	return &Source{c: c, ranges: t.Ranges, through: cache.NewThrough(t.Ranges), dirs: make(map[string][]node)}, nil
 }
 
+// Forget deletes the refresh token, so adding Drive again signs in afresh when
+// the old token has stopped working.
+func (*Type) Forget(host source.Host) error { return host.SecretDelete(RefreshTokenKey) }
+
 // Source is one signed-in Drive account.
 type Source struct {
 	c       *gdrive.Client

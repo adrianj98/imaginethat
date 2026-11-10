@@ -30,7 +30,7 @@ public struct BrowserView: View {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(visibleItems, id: \.item.id) { entry in
-                        ThumbnailCell(item: entry.item, index: entry.index, isInVault: appState.mediaSource is VaultSource)
+                        ThumbnailCell(item: entry.item, index: entry.index, isInVault: appState.isVaultOpen)
                             .onTapGesture(count: 2) {
                                 appState.enterDetail(at: entry.index)
                             }
@@ -39,7 +39,7 @@ public struct BrowserView: View {
                             }
                     }
                 }
-                .padding(.top, 76)
+                .padding(.top, appState.sourceActions.isEmpty ? 76 : 120)
                 .padding(.leading, 16)
                 .padding(.trailing, showInfo ? 300 : 16)
                 .padding(.bottom, 24)
@@ -50,21 +50,26 @@ public struct BrowserView: View {
                 return true
             } isTargeted: { _ in }
             .contextMenu {
-                if appState.mediaSource is VaultSource {
+                if appState.isVaultOpen {
                     Button("New Folder") {
                         showNewFolderDialog = true
                     }
                 }
             }
 
-            header
-                .padding(.top, 16)
-                .padding(.leading, 16)
-                .padding(.trailing, showInfo ? 300 : 16)
+            VStack(alignment: .leading, spacing: 8) {
+                header
+                if !appState.sourceActions.isEmpty {
+                    actionsRow
+                }
+            }
+            .padding(.top, 16)
+            .padding(.leading, 16)
+            .padding(.trailing, showInfo ? 300 : 16)
 
             if showInfo, let item = appState.selectedItem {
                 ItemInfoCard(item: item, preview: selectedPreview,
-                             footnote: appState.mediaSource is VaultSource ? "Decrypted in memory only" : nil)
+                             footnote: appState.isVaultOpen ? "Decrypted in memory only" : nil)
                     .frame(width: 268)
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -139,6 +144,25 @@ public struct BrowserView: View {
             .glassCapsule()
         }
         .frame(height: 48)
+    }
+
+    /// What the current source offers; shown only when it offers something.
+    private var actionsRow: some View {
+        HStack(spacing: 8) {
+            ForEach(appState.sourceActions) { action in
+                Button {
+                    appState.runAction(action)
+                } label: {
+                    if action.icon.isEmpty {
+                        Text(action.label)
+                    } else {
+                        Label(action.label, systemImage: action.icon)
+                    }
+                }
+                .buttonStyle(PillButtonStyle())
+                .disabled(!action.enabled)
+            }
+        }
     }
 
     private var breadcrumb: some View {
@@ -271,6 +295,8 @@ public struct ThumbnailCell: View {
             }
             if thumbnail == nil && !thumbnailLoadFailed {
                 let result = await appState.loadThumbnail(for: item, size: CGSize(width: 200, height: 200))
+                // Scrolled away while waiting its turn: not a failure to draw.
+                guard !Task.isCancelled else { return }
                 if let result {
                     thumbnail = result
                 } else {

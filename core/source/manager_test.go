@@ -673,3 +673,32 @@ func TestUnlockOpenVaultChecksPassword(t *testing.T) {
 }
 
 var _ = folder.Default
+
+// forgetType keeps a secret under a key of its own, as Drive does its token.
+type forgetType struct {
+	*mgrType
+	forgot atomic.Int32
+}
+
+func (f *forgetType) Forget(source.Host) error {
+	f.forgot.Add(1)
+	return nil
+}
+
+func TestRemoveLetsTheTypeForgetItsSecrets(t *testing.T) {
+	ft := &forgetType{mgrType: &mgrType{
+		info: source.TypeInfo{ID: fmt.Sprintf("mgr-%d", typeSeq.Add(1)), Name: "Fake", Section: source.SectionServers, Order: 950},
+	}}
+	source.Register(ft)
+	m, _ := newManager(t, t.TempDir(), newMemHost())
+	id, err := m.Add(context.Background(), ft.info.ID, map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Remove(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := ft.forgot.Load(); got != 1 {
+		t.Errorf("Forget called %d times, want 1", got)
+	}
+}

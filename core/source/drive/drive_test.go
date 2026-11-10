@@ -565,3 +565,21 @@ func TestOpenSeesChangeMadeElsewhere(t *testing.T) {
 		t.Errorf("read %q, %v", buf[:n], err)
 	}
 }
+
+// A refresh token that stopped working must not survive Remove, or adding the
+// source again would reuse it and never sign in.
+func TestForgetDeletesTheRefreshToken(t *testing.T) {
+	h := newHost()
+	h.secrets[RefreshTokenKey] = "stale"
+	var typ source.Type = &Type{}
+	f, ok := typ.(source.Forgetter)
+	if !ok {
+		t.Fatal("the Drive type does not forget its token")
+	}
+	if err := f.Forget(h); err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := h.secrets[RefreshTokenKey]; kept {
+		t.Error("the refresh token is still saved")
+	}
+}

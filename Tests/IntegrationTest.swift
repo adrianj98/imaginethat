@@ -219,6 +219,9 @@ struct IntegrationTest {
         // === Test 7: GoSource over the Source bridge ===
         await GoSourceTest.run { check($0, $1, $2) }
 
+        // === Test 8: Add Source and the sidebar ===
+        await SourceUITest.run(bridge: .shared) { check($0, $1, $2) }
+
         // === Summary ===
         print("\n=== Results: \(passed) passed, \(failed) failed ===")
         if failed > 0 {
@@ -1203,5 +1206,297 @@ private final class MemoryRangeReader: EncryptedRangeReading, @unchecked Sendabl
 
     func fileSize(path: String) throws -> Int64 {
         Int64(bytes.count)
+    }
+}
+
+// MARK: - Source UI
+
+/// The Add Source and sidebar logic: grouping, setup validation, routing, and
+/// `AppState` against the real library over scratch copies of the fixtures.
+enum SourceUITest {
+    typealias Check = (String, Bool, String) -> Void
+
+    static func run(bridge: SourceBridge, check: Check) async {
+        print("\n--- Source UI Tests ---")
+        checkGrouping(check)
+        checkSetupValidation(check)
+        checkRouting(check)
+        checkUnlockFailures(check)
+        await checkCallLimiter(check)
+        await checkAppState(bridge: bridge, check: check)
+    }
+
+    static func decodeRows(_ json: String) -> [SourceRow] {
+        (try? JSONDecoder().decode([SourceRow].self, from: Data(json.utf8))) ?? []
+    }
+
+    static func decodeTypes(_ json: String) -> [SourceTypeView] {
+        (try? JSONDecoder().decode([SourceTypeView].self, from: Data(json.utf8))) ?? []
+    }
+
+    static func row(_ id: String, section: String, status: String = "ready") -> String {
+        #"{"SourceID":"\#(id)","Name":"\#(id)","Path":"","Icon":"folder","Section":"\#(section)","Status":"\#(status)","Removable":true}"#
+    }
+
+    static func type(_ id: String, section: String, order: Int, fields: String = "[]") -> String {
+        #"{"ID":"\#(id)","Name":"\#(id)","Icon":"","Section":"\#(section)","Order":\#(order),"SingleInstance":false,"Fields":\#(fields),"CanAdd":true}"#
+    }
+
+    static func checkGrouping(_ check: Check) {
+        // Listed out of order, so only `Order` can put them right.
+        let types = decodeTypes("[\(type("server", section: "servers", order: 2)),\(type("folder", section: "folders", order: 0)),\(type("drive", section: "googleDrive", order: 1))]")
+        check("the test types decode", types.count == 3, "got \(types)")
+
+        let rows = decodeRows("[\(row("s1", section: "servers")),\(row("d1", section: "googleDrive")),\(row("f1", section: "folders")),\(row("f2", section: "folders"))]")
+        let groups = SidebarGroup.groups(rows: rows, types: types)
+        check("sections follow each type's Order", groups.map(\.section) == ["folders", "googleDrive", "servers"], "got \(groups.map(\.section))")
+        check("section titles come from the section name", groups.map(\.title) == ["Folders", "Google Drive", "Servers"], "got \(groups.map(\.title))")
+        check("rows keep their order within a section", groups.first?.items.map(\.sourceID) == ["f1", "f2"], "got \(groups.first?.items.map(\.sourceID) ?? [])")
+
+        let without = SidebarGroup.groups(rows: decodeRows("[\(row("s1", section: "servers"))]"), types: types)
+        check("an empty section produces no group", without.map(\.section) == ["servers"], "got \(without.map(\.section))")
+        check("no rows produce no groups", SidebarGroup.groups(rows: [], types: types).isEmpty, "")
+
+        let unknown = SidebarGroup.groups(rows: decodeRows("[\(row("x", section: "")),\(row("f1", section: "folders"))]"), types: types)
+        check("a source whose type is unknown is listed last so it can be removed",
+              unknown.map(\.title) == ["Folders", "Other"], "got \(unknown.map(\.title))")
+
+        let again = SidebarGroup.groups(rows: rows, types: types)
+        check("rows keep their identity when the sidebar is rebuilt", again.first?.items.first?.id == groups.first?.items.first?.id, "")
+    }
+
+    static func checkSetupValidation(_ check: Check) {
+        let fields = decodeTypes("[\(type("t", section: "servers", order: 0, fields: #"[{"ID":"address","Label":"Address","Kind":"text","Required":true},{"ID":"pw","Label":"Password","Kind":"password","Required":false},{"ID":"go","Label":"Sign in","Kind":"signin","Required":false}]"#))]").first?.fields ?? []
+        check("the test fields decode", fields.count == 3, "got \(fields)")
+        check("an empty required field blocks setup", !SourceSetupForm.isComplete(fields: fields, values: [:]), "")
+        check("a blank required field blocks setup", !SourceSetupForm.isComplete(fields: fields, values: ["address": "  "]), "")
+        check("a filled required field allows setup", SourceSetupForm.isComplete(fields: fields, values: ["address": "nas.local"]), "")
+    }
+
+    static func checkUnlockFailures(_ check: Check) {
+        check("a cancelled Touch ID stops without an error",
+              UnlockFailureAction.of(SourceError(code: "cancelled", message: "x"), password: "") == .stop, "")
+        check("no saved password prompts without an error",
+              UnlockFailureAction.of(SourceError(code: "wrong_password", message: "x"), password: "") == .prompt, "")
+        check("a wrong typed password reports it and prompts",
+              UnlockFailureAction.of(SourceError(code: "wrong_password", message: "x"), password: "typed") == .reportAndPrompt, "")
+        check("any other failure is reported",
+              UnlockFailureAction.of(SourceError(code: "", message: "x"), password: "") == .report, "")
+    }
+
+    static func checkRouting(_ check: Check) {
+        func item(_ status: String) -> SidebarItem { SidebarItem(row: decodeRows("[\(row("a", section: "folders", status: status))]")[0]) }
+        check("a locked row unlocks", item("locked").route(vaultIsOpen: false) == .unlock, "")
+        check("an offline row reports it", item("offline").route(vaultIsOpen: false) == .offline, "")
+        check("a ready row browses", item("ready").route(vaultIsOpen: false) == .browse, "")
+        check("a connecting row browses", item("connecting").route(vaultIsOpen: false) == .browse, "")
+        var vaultFolder = item("ready")
+        vaultFolder.isVaultRoot = true
+        check("a vault subfolder unlocks instead of listing ciphertext", vaultFolder.route(vaultIsOpen: false) == .unlock, "")
+        check("an unlocked vault subfolder browses", vaultFolder.route(vaultIsOpen: true) == .browse, "")
+    }
+
+    final class Gauge: @unchecked Sendable {
+        private let lock = NSLock()
+        private var running = 0
+        private(set) var peak = 0
+        func enter() { lock.withLock { running += 1; peak = max(peak, running) } }
+        func leave() { lock.withLock { running -= 1 } }
+    }
+
+    static func checkCallLimiter(_ check: Check) async {
+        let limiter = CallLimiter(limit: 8)
+        let gauge = Gauge()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<64 {
+                group.addTask {
+                    _ = try? await limiter.run {
+                        gauge.enter()
+                        try await Task.sleep(for: .milliseconds(5))
+                        gauge.leave()
+                    }
+                }
+            }
+        }
+        check("at most the limit of calls run at once", gauge.peak == 8, "peak \(gauge.peak)")
+        check("thumbnail calls are limited to 8", SourceBridge.thumbnailCallLimit == 8, "")
+
+        let full = CallLimiter(limit: 1)
+        let holder = Task { try await full.run { try await Task.sleep(for: .seconds(30)) } }
+        try? await Task.sleep(for: .milliseconds(50))
+        let waiter = Task { try await full.run { "ran" } }
+        try? await Task.sleep(for: .milliseconds(50))
+        waiter.cancel()
+        let result = await waiter.result
+        if case .failure(let error) = result {
+            check("a cancelled wait for a slot ends at once", error is CancellationError, "got \(error)")
+        } else {
+            check("a cancelled wait for a slot ends at once", false, "it ran")
+        }
+        holder.cancel()
+        _ = await holder.result
+        let next = try? await full.run { "ran" }
+        check("the slot is free again afterwards", next == "ran", "")
+    }
+
+    @MainActor
+    static func wait(_ what: @MainActor () -> Bool) async -> Bool {
+        for _ in 0..<500 {
+            if what() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return what()
+    }
+
+    @MainActor
+    static func checkAppState(bridge: SourceBridge, check: Check) async {
+        let fm = FileManager.default
+        let scratch = GoSourceTest.scratch.appendingPathComponent("appstate")
+        let plain = scratch.appendingPathComponent("plain")
+        let vaultFolder = scratch.appendingPathComponent("rootvault")
+        let nesting = scratch.appendingPathComponent("nesting")
+        let goneLater = scratch.appendingPathComponent("gone-later")
+        do {
+            try fm.createDirectory(at: nesting, withIntermediateDirectories: true)
+            try fm.copyItem(at: URL(fileURLWithPath: "/tmp/imagethat-test-plain"), to: plain)
+            try fm.createDirectory(at: plain.appendingPathComponent("album"), withIntermediateDirectories: true)
+            try fm.copyItem(at: URL(fileURLWithPath: "/tmp/imagethat-test/vault"), to: vaultFolder)
+            try fm.copyItem(at: URL(fileURLWithPath: "/tmp/imagethat-test/vault"), to: nesting.appendingPathComponent("inner"))
+            try fm.createDirectory(at: goneLater, withIntermediateDirectories: true)
+        } catch {
+            check("set up the AppState folders", false, "\(error)")
+            return
+        }
+
+        let state = AppState()
+        var go: GoSource? { state.mediaSource as? GoSource }
+        func rowCount() -> Int { bridge.rows.count }
+        func row(_ path: String) -> SourceRow? { bridge.rows.first { $0.path == path } }
+
+        do {
+            // A folder opens through a GoSource and is selected.
+            try await state.addSource(typeID: "folder", values: ["path": plain.path])
+            var opened = await wait { go?.rootDisplayName == "plain" && state.mediaItems.count == 3 }
+            check("adding a folder opens it", opened, "items \(state.mediaItems.map(\.name))")
+            let plainID = go?.sourceID
+            check("adding a folder selects its row", state.selectedSidebarItem?.sourceID == plainID && plainID != nil, "")
+            check("a folder is not a vault", !state.isVaultOpen, "")
+            check("the row is grouped in the sidebar", state.sidebarGroups.first { $0.section == "folders" }?.items.contains { $0.sourceID == plainID } == true,
+                  "got \(state.sidebarGroups.map(\.section))")
+            check("a source with no actions shows none", state.sourceActions.isEmpty, "")
+            let shownRoot = await wait { state.sidebarGroups.flatMap(\.items).first { $0.sourceID == plainID }?.children.map(\.name) == ["album"] }
+            check("opening a source lists its subfolders in the sidebar", shownRoot, "")
+            let selection = state.selectedSidebarItem
+
+            let before = rowCount()
+            try await state.addSource(typeID: "folder", values: ["path": plain.path])
+            check("a duplicate add adds no row", rowCount() == before, "got \(rowCount())")
+            check("a duplicate add keeps the existing row selected", state.selectedSidebarItem?.id == selection?.id, "")
+
+            // A subfolder inside a known folder is reached without a new row.
+            let rowsBefore = rowCount()
+            state.openFavorite(url: plain.appendingPathComponent("album"))
+            let albumShown = await wait { go?.currentPath == "album" && go?.sourceID == plainID }
+            check("a favorite inside a saved folder opens in it", albumShown, "path \(go?.currentPath ?? "nil")")
+            check("that favorite adds nothing to the sidebar", rowCount() == rowsBefore, "")
+
+            // A folder that is a vault: a silent try, then the prompt.
+            let shownBefore = go?.sourceID
+            try await state.addSource(typeID: "folder", values: ["path": vaultFolder.path])
+            var prompted = await wait { state.showVaultUnlock }
+            check("a vault with no saved password asks for it", prompted, "error \(state.errorMessage ?? "none")")
+            check("the silent try shows no error", state.errorMessage == nil, "got \(state.errorMessage ?? "")")
+            check("the prompt names the vault", state.pendingVaultDisplayName == "rootvault", "got \(state.pendingVaultDisplayName ?? "nil")")
+            check("nothing is listed while it is locked", go?.sourceID == shownBefore, "")
+            let vaultRow = row(vaultFolder.path)
+            check("a vault folder's row is locked", vaultRow?.status == .locked, "got \(String(describing: vaultRow?.status))")
+
+            state.showVaultUnlock = false
+            state.unlockVault(password: "nope", saveToKeychain: false)
+            prompted = await wait { state.showVaultUnlock && state.errorMessage != nil }
+            check("a wrong password reports it and asks again", prompted, "error \(state.errorMessage ?? "none")")
+
+            state.errorMessage = nil
+            state.showVaultUnlock = false
+            state.unlockVault(password: "testpass123", saveToKeychain: true)
+            opened = await wait { go?.isVault == true && state.mediaItems.map(\.name) == ["test_image.png"] }
+            check("the right password opens the vault", opened, "items \(state.mediaItems.map(\.name)) error \(state.errorMessage ?? "none")")
+            check("the current source reports a vault", state.isVaultOpen, "")
+            let openVault = go?.sourceID
+            check("a child of a vault source is a vault", (go?.source(at: "x") as? GoSource)?.isVault == true, "")
+
+            if let vaultRow {
+                state.open(row: vaultRow)
+                let same = await wait { go?.sourceID == openVault && !state.isLoading }
+                check("an unlocked vault reopens without a prompt", same && !state.showVaultUnlock, "")
+            }
+
+            // A saved password opens silently, once the vault is locked.
+            if let openVault { try await bridge.lock(sourceID: openVault) }
+            _ = try await bridge.loadRows()
+            let quiet = AppState()
+            var quietGo: GoSource? { quiet.mediaSource as? GoSource }
+            if let locked = row(vaultFolder.path) {
+                quiet.open(row: locked)
+                let silent = await wait { quietGo?.isVault == true }
+                check("a saved password opens the vault silently", silent && !quiet.showVaultUnlock, "error \(quiet.errorMessage ?? "none")")
+                if let id = quietGo?.sourceID { try await bridge.lock(sourceID: id) }
+            }
+
+            // A subfolder that is a vault unlocks on its parent source.
+            try await state.addSource(typeID: "folder", values: ["path": nesting.path])
+            let nestingID = row(nesting.path)?.sourceID
+            let listed = await wait {
+                state.sidebarGroups.flatMap(\.items).first { $0.sourceID == nestingID }?.children.first?.isVaultRoot == true
+            }
+            check("a vault subfolder is marked in the sidebar", listed, "")
+            let child = state.sidebarGroups.flatMap(\.items).first { $0.sourceID == nestingID }?.children.first
+            if let child {
+                state.navigateToSidebarItem(child)
+                prompted = await wait { state.showVaultUnlock }
+                check("clicking a vault subfolder asks for its password", prompted, "error \(state.errorMessage ?? "none")")
+                state.showVaultUnlock = false
+                state.unlockVault(password: "testpass123", saveToKeychain: false)
+                opened = await wait { go?.isVault == true && state.mediaItems.map(\.name) == ["test_image.png"] }
+                check("a vault subfolder opens through its parent", opened, "error \(state.errorMessage ?? "none")")
+            }
+
+            // Offline rows explain themselves, and can still be removed.
+            try await state.addSource(typeID: "folder", values: ["path": goneLater.path])
+            _ = await wait { go?.rootDisplayName == "gone-later" }
+            try fm.removeItem(at: goneLater)
+            await bridge.restore()
+            _ = try await bridge.loadRows()
+            let offline = row(goneLater.path)
+            check("a missing folder's row is offline", offline?.status == .offline, "got \(String(describing: offline?.status))")
+            if let offline {
+                state.open(row: offline)
+                let told = await wait { state.errorMessage != nil }
+                check("clicking an offline row explains it", told && state.errorMessage == "This folder isn't available right now",
+                      "got \(state.errorMessage ?? "none")")
+                check("clicking an offline row clears the selection, so it can be clicked again", state.selectedSidebarItem == nil, "")
+                state.errorMessage = nil
+
+                try fm.createDirectory(at: goneLater, withIntermediateDirectories: true)
+                state.open(row: offline)
+                let back = await wait { go?.rootDisplayName == "gone-later" && row(goneLater.path)?.status == .ready }
+                check("a folder that came back opens again", back && state.errorMessage == nil, "error \(state.errorMessage ?? "none")")
+                try fm.removeItem(at: goneLater)
+                await bridge.restore()
+                _ = try await bridge.loadRows()
+
+                if let current = row(goneLater.path) {
+                    state.removeSource(row: current)
+                    let gone = await wait { row(goneLater.path) == nil && state.mediaSource == nil }
+                    check("an offline row can be removed, and what it showed goes", gone, "error \(state.errorMessage ?? "none")")
+                }
+            }
+
+            for path in [plain.path, vaultFolder.path, nesting.path] {
+                if let leftover = row(path) { try await bridge.remove(sourceID: leftover.sourceID) }
+            }
+        } catch {
+            check("AppState source flow", false, "\(error)")
+        }
     }
 }

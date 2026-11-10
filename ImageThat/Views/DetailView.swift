@@ -318,9 +318,7 @@ public struct DetailView: View {
     }
 
     private func infoFootnote(for item: MediaItem) -> String? {
-        let encrypted = appState.mediaSource is VaultSource || appState.mediaSource is DriveVaultSource
-            || appState.mediaSource is RemoteVaultSource
-        guard encrypted else { return nil }
+        guard appState.isVaultOpen else { return nil }
         return item.mediaType == .video
             ? "Streamed out of the vault and decrypted in small ranges as it plays."
             : "Decrypted in memory only."

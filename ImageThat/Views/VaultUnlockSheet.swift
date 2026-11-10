@@ -34,8 +34,8 @@ public struct VaultUnlockSheet: View {
     }
 
     private var vaultLocation: String? {
-        guard let url = appState.pendingVaultURL, url.isFileURL else { return nil }
-        return (url.path as NSString).abbreviatingWithTildeInPath + " · gocryptfs"
+        guard let path = appState.pendingSourceUnlock?.localPath else { return nil }
+        return (path as NSString).abbreviatingWithTildeInPath + " · gocryptfs"
     }
 
     public var body: some View {
@@ -115,9 +115,7 @@ public struct VaultUnlockSheet: View {
 
             HStack(spacing: 10) {
                 Button {
-                    appState.showVaultUnlock = false
-                    appState.pendingVaultURL = nil
-                    appState.pendingVaultDisplayName = nil
+                    appState.cancelVaultUnlock()
                     password = ""
                 } label: {
                     Text("Cancel").frame(maxWidth: .infinity)

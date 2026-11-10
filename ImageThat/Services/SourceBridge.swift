@@ -246,6 +246,9 @@ public final class SourceBridge: ObservableObject, @unchecked Sendable {
         case awaited(CheckedContinuation<String, Never>)
         case arrived(message: String)
     }
+    public static let thumbnailCallLimit = 8
+    private let thumbnailCalls = CallLimiter(limit: SourceBridge.thumbnailCallLimit)
+
     private let cacheJobsLock = NSLock()
     private var cacheJobEnds: [String: CacheJobEnd] = [:]
 
@@ -396,14 +399,18 @@ public final class SourceBridge: ObservableObject, @unchecked Sendable {
         return size
     }
 
-    /// A JPEG preview, or nil when the file has none.
+    /// A JPEG preview, or nil when the file has none. Each call holds a thread
+    /// for as long as the network or decoder takes, so a large grid queues
+    /// here instead of blocking a thread per cell.
     public func thumbnail(sourceID: String, path: String, maxEdge: Int) async throws -> Data? {
-        try await runThrowing {
-            let result = SourceThumbnail(sourceID, path, Int32(maxEdge))
-            defer { GocryptfsFreeDecryptResult(result) }
-            if let failure = result.error { throw SourceError(parsing: String(cString: failure)) }
-            guard let bytes = result.data, result.size > 0 else { return nil }
-            return Data(bytes: bytes, count: Int(result.size))
+        try await thumbnailCalls.run {
+            try await runThrowing {
+                let result = SourceThumbnail(sourceID, path, Int32(maxEdge))
+                defer { GocryptfsFreeDecryptResult(result) }
+                if let failure = result.error { throw SourceError(parsing: String(cString: failure)) }
+                guard let bytes = result.data, result.size > 0 else { return nil }
+                return Data(bytes: bytes, count: Int(result.size))
+            }
         }
     }
 
@@ -661,5 +668,57 @@ public final class SourceBridge: ObservableObject, @unchecked Sendable {
 
     private static func encode(_ value: some Encodable) throws -> String {
         String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+    }
+}
+
+/// Runs at most `limit` calls at once; the rest wait their turn, in order, and
+/// a cancelled waiter leaves at once.
+public final class CallLimiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var free: Int
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+
+    public init(limit: Int) {
+        free = limit
+    }
+
+    public func run<Value>(_ work: () async throws -> Value) async throws -> Value {
+        try await acquire()
+        defer { release() }
+        return try await work()
+    }
+
+    private func acquire() async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                lock.withLock {
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else if free > 0 {
+                        free -= 1
+                        continuation.resume()
+                    } else {
+                        waiters.append((id, continuation))
+                    }
+                }
+            }
+        } onCancel: {
+            let waiter = lock.withLock {
+                waiters.firstIndex { $0.id == id }.map { waiters.remove(at: $0) }
+            }
+            waiter?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    private func release() {
+        let next: CheckedContinuation<Void, Error>? = lock.withLock {
+            if waiters.isEmpty {
+                free += 1
+                return nil
+            }
+            return waiters.removeFirst().continuation
+        }
+        next?.resume()
     }
 }

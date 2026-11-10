@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import CryptoKit
 import UniformTypeIdentifiers
 import Foundation
@@ -68,6 +69,30 @@ public class AppState: ObservableObject {
 
     private static let lastFolderKey = "lastOpenedFolderURL"
 
+    // Sources (the Go layer)
+    private let bridge = SourceBridge.shared
+    /// The sidebar's source sections, rebuilt from `SourceBridge.rows`.
+    @Published public private(set) var sidebarGroups: [SidebarGroup] = []
+    @Published public var showAddSource = false
+    /// When set, the Add Source sheet goes straight to this type's setup.
+    @Published public var setupType: SourceTypeView?
+    /// The vault `VaultUnlockSheet` is asking about.
+    @Published public private(set) var pendingSourceUnlock: SourceUnlockRequest?
+    /// The buttons a source offers; empty for every source so far.
+    @Published public private(set) var sourceActions: [SourceAction] = []
+    /// Subfolders already listed, by the id of the sidebar item they belong to.
+    private var sidebarChildren: [UUID: [SidebarItem]] = [:]
+    /// Unlocked vaults by vault ID.
+    private var openVaults: [String: OpenVault] = [:]
+    private var bridgeSubscription: AnyCancellable?
+    private var sourcesStartup: Task<Void, Never>?
+    /// Finder asked for something, so launch does not open the last location.
+    private var openedExternally = false
+    /// Bumped by each click or open, so slow work for an older one is dropped.
+    private var openGeneration = 0
+    /// A selection set here rather than by a click, which must not open again.
+    private var selectionMadeInCode: UUID?
+
     /// Navigation history for going back/up
     @Published public var navigationStack: [URL] = []
 
@@ -105,6 +130,9 @@ public class AppState: ObservableObject {
         // The engine does not remember the limit; hand it over before any
         // vault opens.
         GocryptfsNetworkCache.applyLimit()
+        bridgeSubscription = bridge.$rows.combineLatest(bridge.$types).sink { [weak self] rows, types in
+            self?.rebuildSidebar(rows: rows, types: types)
+        }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleExternalFileOpen(_:)),
@@ -140,19 +168,10 @@ public class AppState: ObservableObject {
             .map { SidebarItem(name: URL(fileURLWithPath: $0).lastPathComponent, url: URL(fileURLWithPath: $0), children: []) }
     }
 
-    /// Called on launch: open path from CLI args, else restore last folder.
+    /// Called on launch, and again by each window: starts the sources once.
     public func restoreSession() {
         loadFavorites()
-        loadSavedPasswords()
-        restoreGoogleDriveSession()
-        restoreServers()
-        let args = CommandLine.arguments
-        if args.count > 1 {
-            let url = URL(fileURLWithPath: args[1])
-            openDirectory(url: url)
-        } else if let url = AppSettings.shared.url(forKey: Self.lastFolderKey) {
-            openDirectory(url: url)
-        }
+        _ = startSources()
     }
 
     /// Load all saved vault passwords on app launch.
@@ -264,25 +283,34 @@ public class AppState: ObservableObject {
 
     // MARK: - Open folder (auto-detects vaults)
 
+    /// ⌘O: choose a folder and add it as a source.
     public func openFolder() {
+        guard let url = Self.pickFolder(message: "Choose a folder to browse") else { return }
+        openDirectory(url: url)
+    }
+
+    /// ⇧⌘O: the same picker. A folder that is a vault asks to unlock it.
+    public func openVault() {
+        guard let url = Self.pickFolder(message: "Choose an encrypted vault") else { return }
+        openDirectory(url: url)
+    }
+
+    public static func pickFolder(message: String) -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.message = "Choose a folder to browse"
-
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        openDirectory(url: url)
+        panel.message = message
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
-    /// Called from Cmd+O or toolbar — this is the only place that rebuilds the sidebar.
+    /// Adds `url` as a `folder` source and opens it; one already saved is
+    /// selected instead.
     public func openDirectory(url: URL) {
-        if url.scheme == "gdrive" {
-            navigateToGoogleDriveFolder(folderId: url.host ?? "root")
-        } else if isVault(url) {
-            tryUnlockVault(url: url, rebuildSidebar: true)
-        } else {
-            loadFolder(url: url, rebuildSidebar: true)
+        openedExternally = true
+        Task {
+            await startSources().value
+            await addFolder(url)
         }
     }
 
@@ -293,40 +321,39 @@ public class AppState: ObservableObject {
         openDirectory(url: parentURL)
     }
 
-    /// Called from sidebar selection — never rebuilds the sidebar, but lazily expands children.
-    public func navigateToSidebarItem(_ item: SidebarItem) {
-        if item.url.scheme == RemoteLocation.scheme {
-            navigateToRemoteSidebarItem(item)
-            return
-        }
-        if item.url.scheme == "gdrive" {
-            expandGoogleDriveSidebarItem(item)
-            if let vaultPath = item.vaultPath, let rootId = item.url.host {
-                navigateToDriveVaultFolder(rootFolderId: rootId, path: vaultPath)
-            } else {
-                navigateToGoogleDriveFolder(folderId: item.url.host ?? "root")
-            }
-            return
-        }
-
-        // Lazily expand children in the sidebar if not yet loaded
-        expandSidebarItem(item)
-
-        if let vaultPath = item.vaultPath {
-            // Look up the correct bridge for this vault (item.url is the vault root)
-            guard let bridge = vaultBridges[item.url.path] else { return }
-            if let current = mediaSource as? VaultSource, current.currentPath == vaultPath, current.bridge === bridge { return }
-            let source = VaultSource(bridge: bridge, currentPath: vaultPath)
-            self.mediaSource = source
-            self.viewMode = .grid
-            self.selectedIndex = 0
-            loadMedia(from: source)
+    /// A sidebar selection changed.
+    public func sidebarSelectionChanged(_ item: SidebarItem) {
+        let madeInCode = selectionMadeInCode == item.id
+        selectionMadeInCode = nil
+        guard !madeInCode else { return }
+        if favorites.contains(where: { $0.id == item.id }) {
+            openFavorite(url: item.url)
         } else {
-            if let current = mediaSource as? FolderSource, current.rootURL == item.url { return }
-            if isVault(item.url) {
-                tryUnlockVault(url: item.url, rebuildSidebar: false)
+            navigateToSidebarItem(item)
+        }
+    }
+
+    /// Opens a row or subfolder, sending anything locked to the unlock flow so
+    /// its ciphertext is never listed.
+    public func navigateToSidebarItem(_ item: SidebarItem) {
+        guard let sourceID = item.sourceID else { return }
+        showVaultUnlock = false
+        pendingSourceUnlock = nil
+        let vault = openVault(parent: sourceID, root: item.path)
+        switch item.route(vaultIsOpen: vault != nil) {
+        case .offline:
+            retryOffline(item)
+        case .unlock:
+            let request = SourceUnlockRequest(sourceID: sourceID, root: item.path, name: item.name, localPath: item.localPath)
+            openGeneration += 1
+            isLoading = true
+            let generation = openGeneration
+            Task { await submitUnlock(request, password: "", save: false, generation: generation) }
+        case .browse:
+            if let vault {
+                browse(sourceID: vault.id, path: "", name: vault.name)
             } else {
-                loadFolder(url: item.url, rebuildSidebar: false)
+                browse(sourceID: sourceID, path: item.path, name: rootName(of: sourceID) ?? item.name)
             }
         }
     }
@@ -450,6 +477,15 @@ public class AppState: ObservableObject {
     }
 
     public func unlockVault(password: String, saveToKeychain: Bool = true) {
+        if let request = pendingSourceUnlock {
+            pendingSourceUnlock = nil
+            pendingVaultDisplayName = nil
+            openGeneration += 1
+            isLoading = true
+            let generation = openGeneration
+            Task { await submitUnlock(request, password: password, save: saveToKeychain, generation: generation) }
+            return
+        }
         guard let url = pendingVaultURL else { return }
         let rebuild = pendingVaultRebuildSidebar
         let subpath = pendingVaultSubpath
@@ -507,6 +543,8 @@ public class AppState: ObservableObject {
                     await self.buildGoogleDriveSidebar()
                 } else if let remote = source as? RemoteVaultSource {
                     self.refreshRemoteVaultSidebar(remote)
+                } else if let go = source as? GoSource {
+                    self.loadSidebarChildren(of: go)
                 }
             } catch {
                 self.errorMessage = error.localizedDescription
@@ -527,6 +565,10 @@ public class AppState: ObservableObject {
     }
 
     public func deleteSidebarFolder(_ sidebarItem: SidebarItem) {
+        if sidebarItem.sourceID != nil {
+            deleteSourceFolder(sidebarItem)
+            return
+        }
         if sidebarItem.url.scheme == RemoteLocation.scheme {
             deleteRemoteSidebarFolder(sidebarItem)
             return
@@ -835,6 +877,7 @@ public class AppState: ObservableObject {
             } catch {
                 loadingTask.cancel()
                 guard myGeneration == self.loadGeneration else { return }
+                self.mediaItems = []
                 self.errorMessage = error.localizedDescription
                 self.isLoading = false
             }
@@ -1241,14 +1284,30 @@ public class AppState: ObservableObject {
 }
 
 public struct SidebarItem: Identifiable, Hashable {
-    public let id = UUID()
+    public let id: UUID
     public let name: String
     public let url: URL
     public var children: [SidebarItem]
     /// For vault items: the relative path within the vault. nil for plain folders.
     public var vaultPath: String?
 
+    // Items reached through the Go source layer.
+
+    /// The source this row or subfolder belongs to; nil for a favorite.
+    public var sourceID: String?
+    /// Relative to the source's root.
+    public var path = ""
+    /// SF Symbol name from the source's type, if it has one.
+    public var icon: String?
+    public var status = SourceStatus.ready
+    public var removable = false
+    /// The folder holds a vault, so it opens through unlocking.
+    public var isVaultRoot = false
+    /// Where it is on this Mac, for folders outside a vault.
+    public var localPath: String?
+
     public init(name: String, url: URL, children: [SidebarItem]) {
+        self.id = UUID()
         self.name = name
         self.url = url
         self.children = children
@@ -1256,10 +1315,44 @@ public struct SidebarItem: Identifiable, Hashable {
     }
 
     public init(name: String, url: URL, vaultPath: String, children: [SidebarItem]) {
+        self.id = UUID()
         self.name = name
         self.url = url
         self.children = children
         self.vaultPath = vaultPath
+    }
+
+    /// A row for a saved source.
+    public init(row: SourceRow) {
+        self.init(sourceID: row.sourceID, path: "", name: row.name, localPath: row.path.isEmpty ? nil : row.path)
+        icon = row.icon.isEmpty ? nil : row.icon
+        status = row.status
+        removable = row.removable
+    }
+
+    /// A subfolder of a source. `id` follows from the source and path, so the
+    /// row keeps its selection and children when the sidebar is rebuilt.
+    init(sourceID: String, path: String, name: String, localPath: String?) {
+        self.id = Self.stableID(sourceID: sourceID, path: path)
+        self.name = name
+        self.url = localPath.map { URL(fileURLWithPath: $0) } ?? Self.sourceURL(sourceID: sourceID, path: path)
+        self.children = []
+        self.sourceID = sourceID
+        self.path = path
+        self.localPath = localPath
+    }
+
+    static func stableID(sourceID: String, path: String) -> UUID {
+        let digest = SHA256.hash(data: Data("\(sourceID)/\(path)".utf8))
+        return UUID(uuid: Array(digest.prefix(16)).withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) })
+    }
+
+    private static func sourceURL(sourceID: String, path: String) -> URL {
+        var parts = URLComponents()
+        parts.scheme = "imagethat-source"
+        parts.host = sourceID
+        parts.path = "/" + path
+        return parts.url ?? URL(fileURLWithPath: "/")
     }
 
     public static func == (lhs: SidebarItem, rhs: SidebarItem) -> Bool {
@@ -1268,6 +1361,423 @@ public struct SidebarItem: Identifiable, Hashable {
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(id)
+    }
+
+    /// What clicking this item does. A vault that is not open must not be listed.
+    public func route(vaultIsOpen: Bool) -> SourceOpenRoute {
+        if status == .offline { return .offline }
+        if status == .locked || (isVaultRoot && !vaultIsOpen) { return .unlock }
+        return .browse
+    }
+}
+
+public enum SourceOpenRoute: Equatable {
+    case browse, unlock, offline
+}
+
+/// One sidebar section of saved sources.
+public struct SidebarGroup: Identifiable {
+    public let section: String
+    public var items: [SidebarItem]
+
+    public var id: String { section }
+
+    /// "googleDrive" reads "Google Drive"; a section is named by its type's Go
+    /// code alone, so a new source type needs no Swift.
+    public var title: String {
+        guard !section.isEmpty else { return "Other" }
+        var spaced = ""
+        for character in section {
+            if character.isUppercase, spaced.last?.isLowercase == true { spaced.append(" ") }
+            spaced.append(character)
+        }
+        return spaced.prefix(1).uppercased() + spaced.dropFirst()
+    }
+
+    /// Sections in the order of their types' `Order`, each only if it has rows.
+    /// A row of a type this build does not have goes last, so it can be removed.
+    public static func groups(rows: [SourceRow], types: [SourceTypeView]) -> [SidebarGroup] {
+        var sections: [String] = []
+        for type in types.sorted(by: { $0.order < $1.order }) where !sections.contains(type.section) {
+            sections.append(type.section)
+        }
+        let known = Set(sections)
+        return (sections + [""]).compactMap { section in
+            let inSection = rows.filter { (known.contains($0.section) ? $0.section : "") == section }
+            return inSection.isEmpty ? nil : SidebarGroup(section: section, items: inSection.map(SidebarItem.init(row:)))
+        }
+    }
+}
+
+/// A vault the unlock prompt is open for.
+public struct SourceUnlockRequest: Equatable {
+    public let sourceID: String
+    public let root: String
+    public let name: String
+    /// Where the vault is on this Mac, when it is on this Mac.
+    public let localPath: String?
+}
+
+/// What a failed unlock leads to.
+public enum UnlockFailureAction: Equatable {
+    /// Touch ID was cancelled: nothing to say.
+    case stop
+    /// The saved password was missing or stale: ask, without an error.
+    case prompt
+    /// The typed password was wrong: say so and ask again.
+    case reportAndPrompt
+    case report
+
+    public static func of(_ error: Error, password: String) -> UnlockFailureAction {
+        switch (error as? SourceError)?.code {
+        case "cancelled": return .stop
+        case "wrong_password": return password.isEmpty ? .prompt : .reportAndPrompt
+        default: return .report
+        }
+    }
+}
+
+// MARK: - Sources
+
+private struct OpenVault {
+    let id: String
+    let parent: String
+    let root: String
+    let name: String
+}
+
+extension AppState {
+    private static let offlineMessage = "This folder isn't available right now"
+
+    /// Whether the current source is a vault: the "Decrypted in memory only" label.
+    public var isVaultOpen: Bool { (mediaSource as? GoSource)?.isVault == true }
+
+    // MARK: Launch
+
+    private func startSources() -> Task<Void, Never> {
+        if let sourcesStartup { return sourcesStartup }
+        let task = Task { await runSourcesStartup() }
+        sourcesStartup = task
+        return task
+    }
+
+    private func runSourcesStartup() async {
+        do {
+            try await bridge.managerInit(directory: AppPaths.root.path, host: SourceHostAdapter.make())
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        do {
+            let limit = GocryptfsNetworkCache.maxBytes
+            try await bridge.configureCache(directory: GocryptfsNetworkCache.directory.path,
+                                            budgetBytes: limit > 0 ? limit : .max)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        await bridge.restore()
+        do {
+            try await bridge.loadTypes()
+            try await bridge.loadRows()
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        if let folder = CommandLine.arguments.dropFirst().first, !folder.hasPrefix("-") {
+            await addFolder(URL(fileURLWithPath: (folder as NSString).expandingTildeInPath))
+        } else if !openedExternally {
+            await openLastLocation()
+        }
+    }
+
+    private func openLastLocation() async {
+        guard let last = try? await bridge.last(), !last.id.isEmpty,
+              let row = bridge.rows.first(where: { $0.sourceID == last.id }), row.status != .offline else { return }
+        await open(row: row, at: last.path)
+    }
+
+    // MARK: Adding and removing
+
+    /// Connects a source, or finds the one already saved with these values,
+    /// and selects and opens it. A cancelled task still adds, but opens nothing.
+    public func addSource(typeID: String, values: [String: String]) async throws {
+        let id = try await bridge.add(typeID: typeID, values: values)
+        let rows = try await bridge.loadRows()
+        guard !Task.isCancelled, let row = rows.first(where: { $0.sourceID == id }) else { return }
+        select(SidebarItem(row: row))
+        open(row: row)
+    }
+
+    private func addFolder(_ url: URL) async {
+        do {
+            try await addSource(typeID: "folder", values: ["path": url.path])
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Opens the setup for `type`, or the folder picker when a folder is all it needs.
+    public func beginSetup(_ type: SourceTypeView) {
+        guard type.canAdd else {
+            setupType = nil
+            showAddSource = true
+            return
+        }
+        if type.fields.count == 1, let field = type.fields.first, field.kind == .folder {
+            showAddSource = false
+            setupType = nil
+            guard let url = Self.pickFolder(message: "Choose a folder to add") else { return }
+            Task {
+                do {
+                    try await addSource(typeID: type.id, values: [field.id: url.path])
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        } else {
+            setupType = type
+            showAddSource = true
+        }
+    }
+
+    /// A menu command: the named type's setup.
+    public func beginSetup(typeID: String) {
+        if let type = bridge.types.first(where: { $0.id == typeID }) { beginSetup(type) }
+    }
+
+    public func row(for item: SidebarItem) -> SourceRow? {
+        bridge.rows.first { $0.sourceID == item.sourceID }
+    }
+
+    /// Takes the source out of the sidebar. Its files are untouched.
+    public func removeSource(row: SourceRow) {
+        Task {
+            do {
+                try await bridge.remove(sourceID: row.sourceID)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            let rows = (try? await bridge.loadRows()) ?? bridge.rows
+            guard !rows.contains(where: { $0.sourceID == row.sourceID }) else { return }
+
+            let closed = openVaults.values.filter { $0.parent == row.sourceID }.map(\.id) + [row.sourceID]
+            openVaults = openVaults.filter { $0.value.parent != row.sourceID }
+            if selectedSidebarItem?.sourceID.map(closed.contains) == true { selectedSidebarItem = nil }
+            if let current = mediaSource as? GoSource, closed.contains(current.sourceID) {
+                mediaSource = nil
+                mediaItems = []
+                sourceActions = []
+            }
+        }
+    }
+
+    // MARK: Opening
+
+    public func open(row: SourceRow) {
+        navigateToSidebarItem(SidebarItem(row: row))
+    }
+
+    /// A place inside a saved source that is not in the sidebar yet.
+    private func open(row: SourceRow, at path: String) async {
+        guard !path.isEmpty, ![.locked, .offline].contains(row.status) else {
+            select(SidebarItem(row: row))
+            open(row: row)
+            return
+        }
+        let name = (path as NSString).lastPathComponent
+        let parent = (path as NSString).deletingLastPathComponent
+        let siblings = (try? await bridge.list(sourceID: row.sourceID, path: parent)) ?? []
+        var item = SidebarItem(sourceID: row.sourceID, path: path, name: name, localPath: row.path.isEmpty ? nil : row.path + "/" + path)
+        item.isVaultRoot = siblings.first { $0.name == name }?.vaultRoot ?? false
+        navigateToSidebarItem(item)
+    }
+
+    /// Favorites stay outside the registry. One inside a saved folder opens
+    /// there; any other has no source to go through, so it adds one.
+    public func openFavorite(url: URL) {
+        let path = url.path
+        let covering = bridge.rows
+            .filter { !$0.path.isEmpty && (path == $0.path || path.hasPrefix($0.path + "/")) }
+            .max { $0.path.count < $1.path.count }
+        guard let covering else {
+            openDirectory(url: url)
+            return
+        }
+        Task { await open(row: covering, at: String(path.dropFirst(covering.path.count + 1))) }
+    }
+
+    /// Selects without the click's open, which the caller does itself.
+    private func select(_ item: SidebarItem) {
+        guard selectedSidebarItem?.id != item.id else { return }
+        selectionMadeInCode = item.id
+        selectedSidebarItem = item
+    }
+
+    /// Go checks again whether the source is there, so one that came back
+    /// opens; otherwise the row says why it is dimmed.
+    private func retryOffline(_ item: SidebarItem) {
+        guard let sourceID = item.sourceID else { return }
+        openGeneration += 1
+        let generation = openGeneration
+        Task {
+            var message = Self.offlineMessage
+            do {
+                _ = try await bridge.list(sourceID: sourceID, path: "")
+                if let row = try await bridge.loadRows().first(where: { $0.sourceID == sourceID }), row.status != .offline {
+                    guard generation == openGeneration else { return }
+                    open(row: row)
+                    return
+                }
+            } catch let error as SourceError where error.code == "auth" {
+                message = error.message
+            } catch {}
+            guard generation == openGeneration else { return }
+            selectedSidebarItem = nil
+            errorMessage = message
+        }
+    }
+
+    private func browse(sourceID: String, path: String, name: String) {
+        openGeneration += 1
+        let generation = openGeneration
+        isLoading = true
+        sourceActions = []
+        Task {
+            let source = await GoSource.make(sourceID: sourceID, name: name, currentPath: path, isVault: openVaults[sourceID] != nil)
+            guard generation == openGeneration else { return }
+            mediaSource = source
+            viewMode = .grid
+            selectedIndex = 0
+            loadMedia(from: source)
+            loadSidebarChildren(of: source)
+            let vault = openVaults[sourceID]
+            try? await bridge.setLast(sourceID: vault?.parent ?? sourceID, path: vault?.root ?? path)
+            let actions = (try? await bridge.actions(sourceID: sourceID)) ?? []
+            guard generation == openGeneration else { return }
+            sourceActions = actions
+        }
+    }
+
+    public func runAction(_ action: SourceAction) {
+        guard let source = mediaSource as? GoSource else { return }
+        Task {
+            do {
+                try await bridge.runAction(sourceID: source.sourceID, action: action.id)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: Vaults
+
+    private func openVault(parent: String, root: String) -> OpenVault? {
+        openVaults.values.first { $0.parent == parent && $0.root == root }
+    }
+
+    /// An empty password means the saved one, so a saved password opens
+    /// without a prompt.
+    private func submitUnlock(_ request: SourceUnlockRequest, password: String, save: Bool, generation: Int) async {
+        do {
+            let id = try await bridge.unlock(sourceID: request.sourceID, root: request.root, password: password, save: save)
+            openVaults[id] = OpenVault(id: id, parent: request.sourceID, root: request.root, name: request.name)
+            guard generation == openGeneration else { return }
+            browse(sourceID: id, path: "", name: request.name)
+        } catch {
+            guard generation == openGeneration else { return }
+            isLoading = false
+            let action = UnlockFailureAction.of(error, password: password)
+            if action == .report || action == .reportAndPrompt { errorMessage = error.localizedDescription }
+            if action == .prompt || action == .reportAndPrompt {
+                pendingSourceUnlock = request
+                pendingVaultDisplayName = request.name
+                showVaultUnlock = true
+            } else {
+                selectedSidebarItem = nil
+            }
+        }
+    }
+
+    /// The unlock prompt's Cancel.
+    public func cancelVaultUnlock() {
+        showVaultUnlock = false
+        pendingSourceUnlock = nil
+        pendingVaultURL = nil
+        pendingVaultDisplayName = nil
+        selectedSidebarItem = nil
+    }
+
+    // MARK: Sidebar tree
+
+    private func rootName(of sourceID: String) -> String? {
+        openVaults[sourceID]?.name ?? bridge.rows.first { $0.sourceID == sourceID }?.name
+    }
+
+    public func isVaultOpen(_ item: SidebarItem) -> Bool {
+        item.sourceID.flatMap { openVault(parent: $0, root: item.path) } != nil
+    }
+
+    private func rebuildSidebar(rows: [SourceRow], types: [SourceTypeView]) {
+        sidebarGroups = SidebarGroup.groups(rows: rows, types: types).map { group in
+            var attached = group
+            attached.items = group.items.map(withChildren)
+            return attached
+        }
+    }
+
+    private func withChildren(_ item: SidebarItem) -> SidebarItem {
+        var attached = item
+        attached.children = (sidebarChildren[item.id] ?? []).map(withChildren)
+        return attached
+    }
+
+    /// The sidebar item that shows `source`'s current folder: a vault's root
+    /// is shown by the row or subfolder it was unlocked from.
+    private func sidebarID(sourceID: String, path: String) -> UUID {
+        if path.isEmpty, let vault = openVaults[sourceID] {
+            return SidebarItem.stableID(sourceID: vault.parent, path: vault.root)
+        }
+        return SidebarItem.stableID(sourceID: sourceID, path: path)
+    }
+
+    private func loadSidebarChildren(of source: GoSource) {
+        let parentID = sidebarID(sourceID: source.sourceID, path: source.currentPath)
+        let isVault = openVaults[source.sourceID] != nil
+        let rootPath = bridge.rows.first { $0.sourceID == source.sourceID }?.path ?? ""
+        Task {
+            guard let directories = try? await source.listSubdirectories() else { return }
+            sidebarChildren[parentID] = directories.map { directory in
+                let local = isVault || rootPath.isEmpty ? nil : rootPath + "/" + directory.relativePath
+                var child = SidebarItem(sourceID: source.sourceID, path: directory.relativePath, name: directory.name, localPath: local)
+                child.vaultPath = isVault ? directory.relativePath : nil
+                child.isVaultRoot = directory.isVaultRoot
+                return child
+            }
+            rebuildSidebar(rows: bridge.rows, types: bridge.types)
+        }
+    }
+
+    /// Deletes a subfolder through its source, leaving for the root if it was open.
+    private func deleteSourceFolder(_ item: SidebarItem) {
+        guard let sourceID = item.sourceID else { return }
+        let name = rootName(of: sourceID) ?? item.name
+        Task {
+            do {
+                let folder = await GoSource.make(sourceID: sourceID, name: name, currentPath: item.path)
+                try await folder.deleteCurrentDirectory()
+                let parentPath = (item.path as NSString).deletingLastPathComponent
+                if let parent = folder.source(at: parentPath) as? GoSource {
+                    loadSidebarChildren(of: parent)
+                }
+                if selectedSidebarItem?.id == item.id { selectedSidebarItem = nil }
+                if let current = mediaSource as? GoSource, current.sourceID == sourceID,
+                   current.currentPath == item.path || current.currentPath.hasPrefix(item.path + "/") {
+                    browse(sourceID: sourceID, path: "", name: name)
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 }
 

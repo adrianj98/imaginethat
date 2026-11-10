@@ -6,7 +6,6 @@ import ImageThatCore
 struct ImageThatApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var appState = AppState()
-    @State private var hasOpenedInitialPath = false
 
     init() {
         NSApplication.shared.setActivationPolicy(.regular)
@@ -17,20 +16,7 @@ struct ImageThatApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(appState)
-                .task {
-                    appDelegate.transfers = appState.transfers
-                    guard !hasOpenedInitialPath else { return }
-                    hasOpenedInitialPath = true
-
-                    // Open folder from command line argument
-                    let args = CommandLine.arguments
-                    guard args.count > 1 else { return }
-                    let path = (args[1] as NSString).expandingTildeInPath
-                    let url = URL(fileURLWithPath: path)
-
-                    try? await Task.sleep(for: .seconds(1))
-                    appState.openDirectory(url: url)
-                }
+                .task { appDelegate.transfers = appState.transfers }
         }
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -38,6 +24,22 @@ struct ImageThatApp: App {
                     appState.openFolder()
                 }
                 .keyboardShortcut("o", modifiers: .command)
+
+                Button("Open Encrypted Vault...") {
+                    appState.openVault()
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Connect Google Drive...") {
+                    appState.beginSetup(typeID: "googleDrive")
+                }
+
+                Button("Connect to Server...") {
+                    appState.beginSetup(typeID: "server")
+                }
+                .keyboardShortcut("k", modifiers: .command)
             }
         }
 

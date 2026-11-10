@@ -89,6 +89,12 @@ type Namer interface {
 	DisplayName(cfg Config) string
 }
 
+// Forgetter is implemented by a Type that keeps secrets under keys of its own
+// rather than per Field. Remove calls it, so a source added again starts clean.
+type Forgetter interface {
+	Forget(host Host) error
+}
+
 // Availability is implemented by a Type that can tell cheaply, without
 // connecting, whether a saved source can be reached now. A Type without it is
 // assumed ready.

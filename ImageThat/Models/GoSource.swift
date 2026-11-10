@@ -10,25 +10,28 @@ public final class GoSource: WritableMediaSource, OfflineCaching {
     public let rootDisplayName: String
     public let currentPath: String
     public let canCache: Bool
+    /// Decrypted data is on show: the "Decrypted in memory only" label.
+    public let isVault: Bool
 
     private let bridge = SourceBridge.shared
 
-    private init(sourceID: String, name: String, currentPath: String, canCache: Bool) {
+    private init(sourceID: String, name: String, currentPath: String, canCache: Bool, isVault: Bool) {
         self.sourceID = sourceID
         self.rootDisplayName = name
         self.currentPath = currentPath
         self.canCache = canCache
+        self.isVault = isVault
     }
 
     /// The only way to get a `GoSource`: `canCache` is read from views, so it
     /// is resolved here, once.
-    public static func make(sourceID: String, name: String, currentPath: String = "") async -> GoSource {
+    public static func make(sourceID: String, name: String, currentPath: String = "", isVault: Bool = false) async -> GoSource {
         let canCache = (try? await SourceBridge.shared.canCache(sourceID: sourceID)) ?? false
-        return GoSource(sourceID: sourceID, name: name, currentPath: currentPath, canCache: canCache)
+        return GoSource(sourceID: sourceID, name: name, currentPath: currentPath, canCache: canCache, isVault: isVault)
     }
 
     public func source(at relativePath: String) -> any MediaSource {
-        GoSource(sourceID: sourceID, name: rootDisplayName, currentPath: relativePath, canCache: canCache)
+        GoSource(sourceID: sourceID, name: rootDisplayName, currentPath: relativePath, canCache: canCache, isVault: isVault)
     }
 
     // MARK: Listing

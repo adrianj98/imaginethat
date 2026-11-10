@@ -20,6 +20,8 @@
     <string>ImageThat</string>
     <key>LSMinimumSystemVersion</key>
     <string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>ImageThat connects to servers on your local network that you add as sources.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>CFBundleDocumentTypes</key>
