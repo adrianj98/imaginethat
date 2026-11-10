@@ -2,6 +2,7 @@ package folder_test
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -64,8 +65,9 @@ func TestUnicodeAndSpaces(t *testing.T) {
 	}
 	defer f.Close()
 	buf := make([]byte, 3)
-	if _, err := f.ReadAt(buf, 0); err != nil && string(buf) != "abc" {
-		t.Errorf("read %q, %v", buf, err)
+	n, err := f.ReadAt(buf, 0)
+	if (err != nil && err != io.EOF) || string(buf[:n]) != "abc" {
+		t.Errorf("read %q, %v", buf[:n], err)
 	}
 }
 
@@ -158,5 +160,14 @@ func copyDir(t *testing.T, from, to string) {
 	t.Helper()
 	if err := os.CopyFS(to, os.DirFS(from)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestContentTypeFromExtension(t *testing.T) {
+	src := connect(t, t.TempDir())
+	sourcetest.Seed(t, src, "clip.mov", []byte("x"))
+	entries, err := src.List(context.Background(), "")
+	if err != nil || len(entries) != 1 || entries[0].Kind != source.KindVideo || entries[0].ContentType != "video/quicktime" {
+		t.Errorf("List = %+v, %v", entries, err)
 	}
 }

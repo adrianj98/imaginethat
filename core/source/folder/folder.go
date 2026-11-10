@@ -101,7 +101,7 @@ func (s *Source) List(_ context.Context, p string) ([]source.Entry, error) {
 			_, err := os.Stat(filepath.Join(full, "gocryptfs.conf"))
 			e.VaultRoot = err == nil
 		} else {
-			e.Kind, _ = source.Classify(name)
+			e.Kind, e.ContentType = source.Classify(name)
 		}
 		out = append(out, e)
 	}

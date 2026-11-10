@@ -733,3 +733,7 @@ User direction: vaults sit one level above the transport so any source can have 
 - **core/localfs/localfs.go:** the storage choice in `Open` moved into an exported `VFS(dir, ranges)` so the folder source picks local or network-cached storage the same way. `Open` behaves as before.
 - **core/source/source.go:** `Writer` doc says `Create` makes missing parent folders.
 - **Not checked:** the network cache (`folder.Default.Ranges`) is nil until the app wires it, so network mounts are read directly for now. No new errcode sentinels were needed.
+
+## 2026-11-09 — Task 2 fix round 1
+- **core/source/folder/folder.go:** entries now carry the `ContentType` from `Classify`. *Why:* playback needs it (a `.mov` is `video/quicktime`).
+- **core/source/folder/folder_test.go:** the unicode test now fails unless the bytes read are "abc" (it passed on wrong bytes before); new `TestContentTypeFromExtension`.
