@@ -37,7 +37,7 @@ func (m *Manager) SetDecoder(d thumb.Decoder) {
 // Thumbnailer is asked first. thumb.ErrNoPreview means the file has no preview
 // that Go can make; the app renders one and the Manager does not store it.
 func (m *Manager) Thumbnail(ctx context.Context, sourceID, p string, maxEdge int) ([]byte, error) {
-	s, err := m.open(ctx, sourceID)
+	s, err := m.Open(ctx, sourceID)
 	if err != nil {
 		return nil, err
 	}

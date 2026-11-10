@@ -433,14 +433,13 @@ func cleanRoot(root string) string { return strings.Trim(path.Clean("/"+root), "
 // It returns false for an ID it does not know, a source that is offline, or
 // one that fails to connect. An ID from UnlockVault returns that vault.
 func (m *Manager) Source(id string) (Source, bool) {
-	s, err := m.open(context.Background(), id)
+	s, err := m.Open(context.Background(), id)
 	return s, err == nil
 }
 
-// open is Source with the reason it failed. A source that cannot be reached
-// gives an error that wraps errUnavailable; a failed secret store or Connect
-// gives that error itself.
-func (m *Manager) open(ctx context.Context, id string) (Source, error) {
+// Open is Source with the reason it failed. A failed secret store or Connect
+// gives that error itself, so its errcode reaches the app.
+func (m *Manager) Open(ctx context.Context, id string) (Source, error) {
 	m.mu.Lock()
 	if v, ok := m.vaults[id]; ok {
 		m.mu.Unlock()
@@ -535,7 +534,7 @@ func (m *Manager) loadValues(t Type, sv Saved) (map[string]string, error) {
 // List lists path in the source id, marking the folders that hold vaults.
 // Every listing goes through it.
 func (m *Manager) List(ctx context.Context, id, p string) ([]Entry, error) {
-	s, err := m.open(ctx, id)
+	s, err := m.Open(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -642,7 +641,7 @@ func (m *Manager) UnlockVault(ctx context.Context, id, root, password string, sa
 	if existing != "" && password == "" {
 		return existing, nil
 	}
-	parent, err := m.open(ctx, id)
+	parent, err := m.Open(ctx, id)
 	if err != nil {
 		return "", err
 	}

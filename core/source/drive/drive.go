@@ -31,8 +31,8 @@ type Type struct {
 	// through it; the app sets it at start-up.
 	Ranges *cache.Ranges
 
-	// endpoints lets tests point the client at a fake Drive.
-	endpoints func(*gdrive.Config)
+	// Endpoints lets tests point the client at a fake Drive.
+	Endpoints func(*gdrive.Config)
 }
 
 // Default is the registered Google Drive type.
@@ -65,8 +65,8 @@ func (t *Type) Connect(ctx context.Context, cfg source.Config, host source.Host)
 		ClientSecret: cfg.Values["clientSecret"],
 		RefreshToken: token,
 	}
-	if t.endpoints != nil {
-		t.endpoints(&dc)
+	if t.Endpoints != nil {
+		t.Endpoints(&dc)
 	}
 	c := gdrive.New(dc)
 	if token == "" {
@@ -514,6 +514,9 @@ func (s *Source) Cache(ctx context.Context, p string, opts xfer.Options) error {
 		return err
 	})
 }
+
+// CanCache reports whether there is a store to keep files in.
+func (s *Source) CanCache() bool { return s.ranges != nil }
 
 func (s *Source) IsCached(p string) bool {
 	n, err := s.freshFile(context.Background(), p)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"sync"
 	"time"
 
@@ -82,6 +83,9 @@ type copyState struct {
 	seq     int
 	batches []*batch
 	dying   map[string]bool // sources removed or locked; nothing may start on them
+
+	cacheSeq  int
+	cacheJobs map[string]*cacheJob
 }
 
 func (c *copyState) dyingLocked(it *copyItem) bool {
@@ -285,9 +289,10 @@ func (m *Manager) finishItem(it *copyItem, skipped bool, size int64, err error, 
 	it.cancel, it.finished = nil, nil
 }
 
-// cancelCopies marks the sources as going away, so nothing new starts on them, and cancels every queued or running file that reads from or writes
-// to one of the sources, then waits up to removeWait for the running ones to
-// stop, so the caller can close the sources.
+// cancelCopies marks the sources as going away, so nothing new starts on them,
+// and cancels every queued or running file that reads from or writes to one of
+// the sources and every cache job on one, then waits up to removeWait for the
+// running ones to stop, so the caller can close the sources.
 func (m *Manager) cancelCopies(sourceIDs []string) {
 	touches := func(it *copyItem) bool {
 		for _, id := range sourceIDs {
@@ -322,6 +327,12 @@ func (m *Manager) cancelCopies(sourceIDs []string) {
 			}
 		}
 	}
+	for _, j := range m.copies.cacheJobs {
+		if slices.Contains(sourceIDs, j.source) {
+			j.cancel()
+			waits = append(waits, j.finished)
+		}
+	}
 	m.copies.mu.Unlock()
 	if changed {
 		m.copiesChanged("")
@@ -348,11 +359,11 @@ type vaultCopier interface {
 // copyOne copies one file. skipped is true when the same file was already
 // there. size is the file's size once known.
 func (m *Manager) copyOne(ctx context.Context, it *copyItem) (skipped bool, size int64, err error) {
-	from, err := m.open(ctx, it.FromSource)
+	from, err := m.Open(ctx, it.FromSource)
 	if err != nil {
 		return false, 0, err
 	}
-	to, err := m.open(ctx, it.ToSource)
+	to, err := m.Open(ctx, it.ToSource)
 	if err != nil {
 		return false, 0, err
 	}

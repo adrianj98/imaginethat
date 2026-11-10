@@ -254,7 +254,7 @@ typedef struct {
 extern int SourceManagerInit(const char* dir, SourceHost host);
 // The shared network cache. Call before SourceRestore. dir "" turns it off;
 // budgetBytes <= 0 keeps the current budget.
-extern void SourceConfigureCache(const char* dir, int64_t budgetBytes);
+extern char* SourceConfigureCache(const char* dir, int64_t budgetBytes);
 // Check which saved sources are reachable; connects nothing.
 extern void SourceRestore(void);
 extern char* SourceTypes(void);
@@ -278,7 +278,7 @@ extern char* SourceDelete(const char* id, const char* path);
 extern char* SourceRename(const char* id, const char* from, const char* to);
 // Streaming write. Nothing appears under path until SourceCommit; SourceAbort
 // leaves any existing file as it was. Either one ends the writer. Calls on one
-// writer must not overlap, except that SourceAbort may interrupt a SourceWrite.
+// writer run one at a time; SourceAbort stops a SourceWrite in flight.
 extern int64_t SourceCreate(const char* id, const char* path, char** err);
 extern int64_t SourceWrite(int64_t w, const void* buf, int64_t n, char** err);
 extern char* SourceCommit(int64_t w);
@@ -293,10 +293,18 @@ extern char* SourceBatches(void);
 extern void SourceBatchCancel(const char* id);
 extern void SourceCancelAll(void);
 extern char* SourceRetryFailed(const char* id);
-// Offline files; "unsupported:" when the source cannot keep any. SourceCacheStart
-// returns at once and a "cache" event, with Job the path and Message any error,
-// says when it ends. SourceCachedRanges is [[start,end],...] as fractions.
+// Offline files; "unsupported:" when the source cannot keep any. SourceCanCache
+// is false for such a source and for a vault on a local folder, whose files are
+// already local. SourceCacheStart returns a job ID at once. SourceCacheProgress
+// is 0 with the counters filled, or -1 once the job has ended or if there is no
+// such job. A "cache" event with Job the ID, and Message any error ("" on
+// success), says when it ends. Removing the source or locking the vault cancels
+// its jobs. SourceCachedRanges is [[start,end],...] as fractions.
 extern char* SourceCacheStart(const char* id, const char* path);
+extern int SourceCacheProgress(const char* job, int64_t* done, int64_t* total, int64_t* retries);
+extern void SourceCacheCancel(const char* job);
+extern char* SourceIsCached(const char* id, const char* path);
+extern char* SourceCanCache(const char* id);
 extern char* SourceCachedRanges(const char* id, const char* path);
 extern char* SourceUncache(const char* id, const char* path);
 extern char* SourcePrefetch(const char* id, const char* path, int64_t head, int64_t tail);

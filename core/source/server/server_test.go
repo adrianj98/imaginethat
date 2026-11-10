@@ -615,6 +615,39 @@ func TestServerDecryptReadAfterCloseStaysLocked(t *testing.T) {
 	}
 }
 
+// A cancelled context ends the body, so a blocked Write returns and a later
+// Close cannot commit a partial file.
+func TestServerDecryptCancelEndsWrite(t *testing.T) {
+	f, _ := newPlainFake(t)
+	v := unlock(t, mustConnect(t, serve(t, f), ""))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := v.(source.Writer).Create(ctx, "partial.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("partial")); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := w.Write([]byte("more")); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Write still succeeds after the context ended")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := w.Close(); err == nil {
+		t.Error("Close after a cancel should fail, not commit")
+	}
+	if _, err := f.sess.FileSize("partial.bin"); err == nil {
+		t.Error("the partial file was committed")
+	}
+}
+
 func TestServerDecryptAbortReportsFailedDelete(t *testing.T) {
 	f, _ := newPlainFake(t)
 	v := unlock(t, mustConnect(t, serve(t, f), ""))

@@ -425,7 +425,7 @@ func (v *plainVault) Rename(_ context.Context, from, to string) error {
 // Create makes the file's missing parent folders. The bytes stream to a hidden
 // file beside it, which replaces the old file on Close, so a partly written
 // file is never listed and the old content stays until then.
-func (v *plainVault) Create(_ context.Context, p string) (io.WriteCloser, error) {
+func (v *plainVault) Create(ctx context.Context, p string) (io.WriteCloser, error) {
 	clean, err := vault.CleanPath(p)
 	if err != nil {
 		return nil, err
@@ -454,7 +454,9 @@ func (v *plainVault) Create(_ context.Context, p string) (io.WriteCloser, error)
 	if err != nil {
 		return nil, err
 	}
-	return &plainWriter{pv: v.pv, up: up, tmp: tmp, dest: clean}, nil
+	// Ending the body unblocks a Write stuck behind a slow server.
+	context.AfterFunc(ctx, func() { up.Close() })
+	return &plainWriter{ctx: ctx, pv: v.pv, up: up, tmp: tmp, dest: clean}, nil
 }
 
 func (v *plainVault) mkdirAll(dir string) error {
@@ -469,6 +471,7 @@ func (v *plainVault) mkdirAll(dir string) error {
 }
 
 type plainWriter struct {
+	ctx  context.Context
 	pv   *remote.PlainVault
 	up   io.WriteCloser
 	tmp  string
@@ -483,7 +486,11 @@ func (w *plainWriter) Write(b []byte) (int, error) { return w.up.Write(b) }
 // Close finishes the upload, then puts the file in place of any old one.
 func (w *plainWriter) Close() error {
 	w.once.Do(func() {
-		if w.err = w.up.Close(); w.err != nil {
+		w.err = w.up.Close()
+		if w.err == nil {
+			w.err = w.ctx.Err() // the body was ended early: the file is partial
+		}
+		if w.err != nil {
 			_ = w.pv.Remove(w.tmp)
 			return
 		}

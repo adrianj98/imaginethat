@@ -80,7 +80,7 @@ func (h *host) openedCount() int {
 
 // typeFor is a Type whose client talks to the fake server.
 func typeFor(srv *drivetest.Server) *Type {
-	return &Type{endpoints: func(c *gdrive.Config) {
+	return &Type{Endpoints: func(c *gdrive.Config) {
 		c.APIBase, c.TokenURL, c.AuthURL = srv.URL, srv.URL+"/token", srv.URL+"/auth"
 	}}
 }
@@ -106,6 +106,23 @@ func TestContract(t *testing.T) {
 		t.Cleanup(srv.Close)
 		return connect(t, srv)
 	})
+}
+
+func TestCanCacheNeedsTheStore(t *testing.T) {
+	srv := drivetest.New()
+	defer srv.Close()
+	src := connect(t, srv)
+	if src.CanCache() {
+		t.Error("no store set, so nothing can be kept")
+	}
+	ranges, err := cache.SharedRanges(t.TempDir(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.ranges = ranges
+	if !src.CanCache() {
+		t.Error("with a store it should be able to cache")
+	}
 }
 
 func TestTypeInfo(t *testing.T) {
@@ -351,6 +368,9 @@ func TestVaultOnDrive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer v.Close()
+	if !v.(source.CacheSupport).CanCache() {
+		t.Error("a vault on Drive should be able to cache")
+	}
 	sourcetest.Seed(t, v, "album/photo.jpg", []byte("secret pixels"))
 
 	list := mustList(t, v, "album")
@@ -506,8 +526,8 @@ func TestThumbnailRetriesAfterExpiredLink(t *testing.T) {
 	srv.AddFile("root", "a.jpg", "image/jpeg", []byte("x"))
 	ft := &failThumbs{fails: 1}
 	typ := typeFor(srv)
-	base := typ.endpoints
-	typ.endpoints = func(c *gdrive.Config) { base(c); c.HTTPClient = &http.Client{Transport: ft} }
+	base := typ.Endpoints
+	typ.Endpoints = func(c *gdrive.Config) { base(c); c.HTTPClient = &http.Client{Transport: ft} }
 	h := newHost()
 	h.secrets[RefreshTokenKey] = srv.Config().RefreshToken
 	src, err := typ.Connect(context.Background(), source.Config{ID: "gd", Values: values}, h)

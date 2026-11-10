@@ -16,7 +16,6 @@ import (
 	"unsafe"
 
 	"github.com/adrianm/imagethat/core/cache"
-	coredrive "github.com/adrianm/imagethat/core/drive"
 	"github.com/adrianm/imagethat/core/errcode"
 	"github.com/adrianm/imagethat/core/source"
 	sourcedrive "github.com/adrianm/imagethat/core/source/drive"
@@ -24,7 +23,6 @@ import (
 	sourceserver "github.com/adrianm/imagethat/core/source/server"
 	"github.com/adrianm/imagethat/core/thumb"
 	"github.com/adrianm/imagethat/core/vault"
-	"github.com/adrianm/imagethat/core/xfer"
 )
 
 // --- Sources ----------------------------------------------------------------
@@ -33,26 +31,31 @@ import (
 // source.Manager behind integer handles and JSON. A char* result is
 // {"ok":...} or {"error":"<code>: <message>"}; see CLibGocryptfs/libgocryptfs.h.
 
-// sourceBridge is what SourceManagerInit sets up.
-type sourceBridge struct {
-	m      *source.Manager
-	events *eventQueue
-}
-
 var (
-	bridge atomic.Pointer[sourceBridge]
+	bridge atomic.Pointer[source.Manager]
 
 	sourceFiles   handles[thumb.File]
-	sourceWriters handles[abortableWriter]
+	sourceWriters handles[*bridgeWriter]
 
 	errNoManager = errors.New("source: manager not initialised")
 )
 
-// abortableWriter is the writer SourceCreate hands out. Only one that can be
+// abortableWriter is the writer SourceCreate requires. Only one that can be
 // cancelled qualifies, because SourceAbort must never commit a partial file.
 type abortableWriter interface {
 	io.WriteCloser
 	source.Aborter
+}
+
+// bridgeWriter makes one writer safe for the app to call from two threads. The
+// mutex keeps calls into the writer one at a time, as Drive's upload needs, and
+// SourceAbort cancels ctx first so a Write in flight returns promptly.
+type bridgeWriter struct {
+	abortableWriter
+	cancel context.CancelFunc
+
+	mu    sync.Mutex
+	ended bool
 }
 
 // --- Calling the app ----------------------------------------------------------
@@ -243,11 +246,11 @@ func resultJSON(v any, err error) *C.char {
 
 // withManager runs fn with the Manager and returns its result as JSON.
 func withManager(fn func(m *source.Manager) (any, error)) *C.char {
-	b := bridge.Load()
-	if b == nil {
+	m := bridge.Load()
+	if m == nil {
 		return resultJSON(nil, errNoManager)
 	}
-	v, err := fn(b.m)
+	v, err := fn(m)
 	return resultJSON(v, err)
 }
 
@@ -276,17 +279,8 @@ func clearErr(errOut **C.char) {
 	}
 }
 
-// connected returns the source for id, connecting it the first time.
-func connected(m *source.Manager, id string) (source.Source, error) {
-	s, ok := m.Source(id)
-	if !ok {
-		return nil, fmt.Errorf("source %s is not available: %w", id, coredrive.ErrNotConnected)
-	}
-	return s, nil
-}
-
 func writerOf(m *source.Manager, id string) (source.Writer, error) {
-	s, err := connected(m, id)
+	s, err := m.Open(context.Background(), id)
 	if err != nil {
 		return nil, err
 	}
@@ -295,18 +289,6 @@ func writerOf(m *source.Manager, id string) (source.Writer, error) {
 		return nil, fmt.Errorf("source %s cannot be written: %w", id, vault.ErrReadOnlyBackend)
 	}
 	return w, nil
-}
-
-func cacherOf(m *source.Manager, id string) (source.Cacher, error) {
-	s, err := connected(m, id)
-	if err != nil {
-		return nil, err
-	}
-	c, ok := s.(source.Cacher)
-	if !ok {
-		return nil, fmt.Errorf("source %s cannot keep files offline: %w", id, errors.ErrUnsupported)
-	}
-	return c, nil
 }
 
 // --- Set-up -----------------------------------------------------------------------
@@ -324,13 +306,12 @@ func SourceManagerInit(dir *C.char, host C.SourceHost) C.int {
 		return rcExists
 	}
 	h := &cHost{c: host}
-	q := &eventQueue{host: h}
-	m, err := source.NewManager(path, h, q.push)
+	m, err := source.NewManager(path, h, (&eventQueue{host: h}).push)
 	if err != nil {
 		return rcBackend
 	}
 	m.SetDecoder(h)
-	if !bridge.CompareAndSwap(nil, &sourceBridge{m: m, events: q}) {
+	if !bridge.CompareAndSwap(nil, m) {
 		return rcExists
 	}
 	return rcOK
@@ -340,24 +321,25 @@ func SourceManagerInit(dir *C.char, host C.SourceHost) C.int {
 // dir. The app calls it before SourceRestore.
 //
 //export SourceConfigureCache
-func SourceConfigureCache(dir *C.char, budgetBytes C.int64_t) {
+func SourceConfigureCache(dir *C.char, budgetBytes C.int64_t) *C.char {
 	var ranges *cache.Ranges
 	if d := C.GoString(dir); d != "" {
 		r, err := cache.SharedRanges(d, int64(budgetBytes))
 		if err != nil {
-			return // the sources run without a cache
+			return resultJSON(nil, err)
 		}
 		ranges = r
 	}
 	folder.Default.Ranges = ranges
 	sourcedrive.Default.Ranges = ranges
 	sourceserver.Default.Ranges = ranges
+	return resultJSON(done(nil))
 }
 
 //export SourceRestore
 func SourceRestore() {
-	if b := bridge.Load(); b != nil {
-		b.m.Restore(context.Background())
+	if m := bridge.Load(); m != nil {
+		m.Restore(context.Background())
 	}
 }
 
@@ -405,11 +387,11 @@ func SourceList(id, path *C.char) *C.char {
 //export SourceOpen
 func SourceOpen(id, path *C.char, errOut **C.char) C.int64_t {
 	clearErr(errOut)
-	b := bridge.Load()
-	if b == nil {
+	m := bridge.Load()
+	if m == nil {
 		return handleFail(errOut, errNoManager)
 	}
-	s, err := connected(b.m, C.GoString(id))
+	s, err := m.Open(context.Background(), C.GoString(id))
 	if err != nil {
 		return handleFail(errOut, err)
 	}
@@ -463,11 +445,11 @@ func SourceCloseFile(file C.int64_t) {
 //
 //export SourceThumbnail
 func SourceThumbnail(id, path *C.char, maxEdge C.int) C.DecryptResult {
-	b := bridge.Load()
-	if b == nil {
+	m := bridge.Load()
+	if m == nil {
 		return C.DecryptResult{error: C.CString(errNoManager.Error())}
 	}
-	jpeg, err := b.m.Thumbnail(context.Background(), C.GoString(id), C.GoString(path), int(maxEdge))
+	jpeg, err := m.Thumbnail(context.Background(), C.GoString(id), C.GoString(path), int(maxEdge))
 	if errors.Is(err, thumb.ErrNoPreview) {
 		return C.DecryptResult{size: 0}
 	}
@@ -539,25 +521,29 @@ func SourceRename(id, from, to *C.char) *C.char {
 //export SourceCreate
 func SourceCreate(id, path *C.char, errOut **C.char) C.int64_t {
 	clearErr(errOut)
-	b := bridge.Load()
-	if b == nil {
+	m := bridge.Load()
+	if m == nil {
 		return handleFail(errOut, errNoManager)
 	}
 	sid := C.GoString(id)
-	w, err := writerOf(b.m, sid)
+	w, err := writerOf(m, sid)
 	if err != nil {
 		return handleFail(errOut, err)
 	}
-	wc, err := w.Create(context.Background(), C.GoString(path))
+	// The context lasts as long as the writer: Drive's upload runs under it.
+	ctx, cancel := context.WithCancel(context.Background())
+	wc, err := w.Create(ctx, C.GoString(path))
 	if err != nil {
+		cancel()
 		return handleFail(errOut, err)
 	}
 	aw, ok := wc.(abortableWriter)
 	if !ok {
 		// Close would commit an empty file, so this writer is dropped unclosed.
+		cancel()
 		return handleFail(errOut, fmt.Errorf("source %s cannot cancel a write: %w", sid, errors.ErrUnsupported))
 	}
-	return C.int64_t(sourceWriters.add(aw))
+	return C.int64_t(sourceWriters.add(&bridgeWriter{abortableWriter: aw, cancel: cancel}))
 }
 
 //export SourceWrite
@@ -573,6 +559,11 @@ func SourceWrite(w C.int64_t, buf unsafe.Pointer, n C.int64_t, errOut **C.char) 
 	if n == 0 {
 		return 0
 	}
+	wr.mu.Lock()
+	defer wr.mu.Unlock()
+	if wr.ended {
+		return handleFail(errOut, fmt.Errorf("source: no writer %d", int64(w)))
+	}
 	got, err := wr.Write(unsafe.Slice((*byte)(buf), int(n)))
 	if err != nil {
 		return handleFail(errOut, err)
@@ -586,14 +577,24 @@ func SourceCommit(w C.int64_t) *C.char {
 	if !ok {
 		return resultJSON(nil, fmt.Errorf("source: no writer %d", int64(w)))
 	}
+	defer wr.cancel()
+	wr.mu.Lock()
+	defer wr.mu.Unlock()
+	wr.ended = true
 	return resultJSON(done(wr.Close()))
 }
 
 //export SourceAbort
 func SourceAbort(w C.int64_t) {
-	if wr, ok := sourceWriters.take(C.int(w)); ok {
-		wr.Abort()
+	wr, ok := sourceWriters.take(C.int(w))
+	if !ok {
+		return
 	}
+	wr.cancel() // lets a Write in flight return, so the lock below is free soon
+	wr.mu.Lock()
+	defer wr.mu.Unlock()
+	wr.ended = true
+	wr.Abort()
 }
 
 // --- Copy batches ------------------------------------------------------------------
@@ -617,15 +618,15 @@ func SourceBatches() *C.char {
 
 //export SourceBatchCancel
 func SourceBatchCancel(id *C.char) {
-	if b := bridge.Load(); b != nil {
-		b.m.CancelBatch(C.GoString(id))
+	if m := bridge.Load(); m != nil {
+		m.CancelBatch(C.GoString(id))
 	}
 }
 
 //export SourceCancelAll
 func SourceCancelAll() {
-	if b := bridge.Load(); b != nil {
-		b.m.CancelAll()
+	if m := bridge.Load(); m != nil {
+		m.CancelAll()
 	}
 }
 
@@ -637,35 +638,66 @@ func SourceRetryFailed(id *C.char) *C.char {
 
 // --- Offline files --------------------------------------------------------------------
 
-// SourceCacheStart returns at once; a "cache" event says when the file is kept
-// or why it could not be.
+// SourceCacheStart returns a job ID at once; SourceCacheProgress polls the job
+// and a "cache" event, whose Message is any error, says when it ends.
 //
 //export SourceCacheStart
 func SourceCacheStart(id, path *C.char) *C.char {
 	sid, p := C.GoString(id), C.GoString(path)
-	b := bridge.Load()
-	if b == nil {
-		return resultJSON(nil, errNoManager)
+	return withManager(func(m *source.Manager) (any, error) {
+		return m.StartCache(context.Background(), sid, p)
+	})
+}
+
+// SourceCacheProgress returns 0 and fills the counters, or -1 once the job has
+// ended or if there is no such job.
+//
+//export SourceCacheProgress
+func SourceCacheProgress(job *C.char, doneOut, totalOut, retriesOut *C.int64_t) C.int {
+	m := bridge.Load()
+	if m == nil {
+		return rcNoConfig
 	}
-	c, err := cacherOf(b.m, sid)
-	if err != nil {
-		return resultJSON(nil, err)
+	d, t, r, ok := m.CacheProgress(C.GoString(job))
+	if !ok {
+		return rcNoConfig
 	}
-	go func() {
-		e := source.Event{Kind: "cache", SourceID: sid, Job: p}
-		if err := c.Cache(context.Background(), p, xfer.Options{Permanent: vault.PermanentErrors}); err != nil {
-			e.Message = errcode.Message(err)
+	*doneOut, *totalOut, *retriesOut = C.int64_t(d), C.int64_t(t), C.int64_t(r)
+	return rcOK
+}
+
+//export SourceCacheCancel
+func SourceCacheCancel(job *C.char) {
+	if m := bridge.Load(); m != nil {
+		m.CancelCache(C.GoString(job))
+	}
+}
+
+//export SourceIsCached
+func SourceIsCached(id, path *C.char) *C.char {
+	sid, p := C.GoString(id), C.GoString(path)
+	return withManager(func(m *source.Manager) (any, error) {
+		c, err := m.Cacher(context.Background(), sid)
+		if err != nil {
+			return nil, err
 		}
-		b.events.push(e)
-	}()
-	return resultJSON(done(nil))
+		return c.IsCached(p), nil
+	})
+}
+
+//export SourceCanCache
+func SourceCanCache(id *C.char) *C.char {
+	sid := C.GoString(id)
+	return withManager(func(m *source.Manager) (any, error) {
+		return m.CanCache(context.Background(), sid)
+	})
 }
 
 //export SourceCachedRanges
 func SourceCachedRanges(id, path *C.char) *C.char {
 	sid, p := C.GoString(id), C.GoString(path)
 	return withManager(func(m *source.Manager) (any, error) {
-		c, err := cacherOf(m, sid)
+		c, err := m.Cacher(context.Background(), sid)
 		if err != nil {
 			return nil, err
 		}
@@ -677,7 +709,7 @@ func SourceCachedRanges(id, path *C.char) *C.char {
 func SourceUncache(id, path *C.char) *C.char {
 	sid, p := C.GoString(id), C.GoString(path)
 	return withManager(func(m *source.Manager) (any, error) {
-		c, err := cacherOf(m, sid)
+		c, err := m.Cacher(context.Background(), sid)
 		if err != nil {
 			return nil, err
 		}
@@ -691,7 +723,7 @@ func SourceUncache(id, path *C.char) *C.char {
 func SourcePrefetch(id, path *C.char, head, tail C.int64_t) *C.char {
 	sid, p := C.GoString(id), C.GoString(path)
 	return withManager(func(m *source.Manager) (any, error) {
-		c, err := cacherOf(m, sid)
+		c, err := m.Cacher(context.Background(), sid)
 		if err != nil {
 			return nil, err
 		}
@@ -705,7 +737,7 @@ func SourcePrefetch(id, path *C.char, head, tail C.int64_t) *C.char {
 func SourceActions(id *C.char) *C.char {
 	sid := C.GoString(id)
 	return withManager(func(m *source.Manager) (any, error) {
-		s, err := connected(m, sid)
+		s, err := m.Open(context.Background(), sid)
 		if err != nil {
 			return nil, err
 		}
@@ -722,7 +754,7 @@ func SourceActions(id *C.char) *C.char {
 func SourceRunAction(id, action, argsJSON *C.char) *C.char {
 	sid, act, raw := C.GoString(id), C.GoString(action), C.GoString(argsJSON)
 	return withManager(func(m *source.Manager) (any, error) {
-		s, err := connected(m, sid)
+		s, err := m.Open(context.Background(), sid)
 		if err != nil {
 			return nil, err
 		}

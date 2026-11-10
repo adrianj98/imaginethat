@@ -274,6 +274,9 @@ static void test_sources(const char *vault, const char *password, const uint8_t 
                        host_open_url, host_emit, host_decode_image, host_decode_video};
     CHECK(SourceManagerInit(config_dir, host) == 0, "SourceManagerInit");
     CHECK(SourceManagerInit(config_dir, host) == -4, "second SourceManagerInit is refused");
+    char cache_dir[] = "/tmp/imagethat-ctest-sourcecache.XXXXXX";
+    CHECK(mkdtemp(cache_dir) != NULL, "temp source cache dir");
+    CHECK(ok_free(SourceConfigureCache(cache_dir, 0)), "SourceConfigureCache");
     SourceRestore();
     CHECK(contains_free(SourceTypes(), "\"folder\""), "SourceTypes lists the folder type");
 
@@ -363,6 +366,11 @@ static void test_sources(const char *vault, const char *password, const uint8_t 
     CHECK(ok_free(SourceMkdir(vid, "written/sub")), "SourceMkdir");
     CHECK(ok_free(SourceDelete(vid, "written")), "SourceDelete");
     CHECK(contains_free(SourceCacheStart(sid, "vault"), "unsupported:"), "SourceCacheStart on a folder is unsupported");
+    CHECK(contains_free(SourceCanCache(vid), "{\"ok\":false}"), "SourceCanCache is false for a vault on a local folder");
+    CHECK(contains_free(SourceIsCached(sid, "vault"), "unsupported:"), "SourceIsCached on a folder is unsupported");
+    int64_t cd, ct, cr;
+    CHECK(SourceCacheProgress("nope", &cd, &ct, &cr) == -1, "SourceCacheProgress on an unknown job is -1");
+    SourceCacheCancel("nope");
 
     CHECK(contains_free(SourceActions(sid), "{\"ok\":[]}"), "SourceActions is empty for a folder");
     CHECK(ok_free(SourceSetLast(sid, "vault")), "SourceSetLast");

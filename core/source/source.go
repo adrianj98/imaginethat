@@ -154,6 +154,13 @@ type Cacher interface {
 	Prefetch(ctx context.Context, path string, head, tail int64) error
 }
 
+// CacheSupport is implemented by a Cacher for which caching may do nothing
+// useful, such as a vault on a local disk. CanCache says whether it would keep
+// a local copy. A Cacher without it can always cache.
+type CacheSupport interface {
+	CanCache() bool
+}
+
 // Thumbnailer is implemented by sources that can produce a thumbnail more
 // cheaply than reading the whole file.
 type Thumbnailer interface {

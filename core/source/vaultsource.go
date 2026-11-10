@@ -74,8 +74,9 @@ type vaultSource struct {
 }
 
 var (
-	_ Cacher = (*vaultSource)(nil)
-	_ Writer = (*writableVault)(nil)
+	_ Cacher       = (*vaultSource)(nil)
+	_ CacheSupport = (*vaultSource)(nil)
+	_ Writer       = (*writableVault)(nil)
 )
 
 func (v *vaultSource) List(_ context.Context, p string) ([]Entry, error) {
@@ -106,6 +107,7 @@ func (v *vaultSource) Close() error { return v.sess.Close() }
 func (v *vaultSource) Cache(ctx context.Context, p string, opts xfer.Options) error {
 	return v.sess.CacheFile(ctx, p, opts)
 }
+func (v *vaultSource) CanCache() bool                        { return v.sess.CanCache() }
 func (v *vaultSource) IsCached(p string) bool                { return v.sess.IsCached(p) }
 func (v *vaultSource) Uncache(p string) error                { return v.sess.Uncache(p) }
 func (v *vaultSource) CachedFractions(p string) [][2]float64 { return v.sess.CachedFractions(p) }

@@ -8,14 +8,18 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	gdrive "github.com/adrianm/imagethat/core/drive"
+	"github.com/adrianm/imagethat/core/drive/drivetest"
 	"github.com/adrianm/imagethat/core/source"
 	"github.com/adrianm/imagethat/core/source/drive"
 	"github.com/adrianm/imagethat/core/source/folder"
@@ -125,17 +129,25 @@ func TestSourceManagerInitChecks(t *testing.T) {
 
 func TestSourceConfigureCacheSetsEveryType(t *testing.T) {
 	t.Cleanup(func() { tSourceConfigureCache("", 0) })
-	tSourceConfigureCache(t.TempDir(), 1<<20)
+	jok(t, tSourceConfigureCache(t.TempDir(), 1<<20), nil)
 	if folder.Default.Ranges == nil || drive.Default.Ranges == nil || server.Default.Ranges == nil {
 		t.Fatalf("Ranges not set: %v %v %v", folder.Default.Ranges, drive.Default.Ranges, server.Default.Ranges)
 	}
 	if folder.Default.Ranges != drive.Default.Ranges || drive.Default.Ranges != server.Default.Ranges {
 		t.Error("the three types should share one store")
 	}
-	tSourceConfigureCache("", 0)
+	jok(t, tSourceConfigureCache("", 0), nil)
 	if folder.Default.Ranges != nil {
 		t.Error("an empty dir should turn the cache off")
 	}
+}
+
+func TestSourceConfigureCacheReportsAFailure(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, tSourceConfigureCache(filepath.Join(notADir, "cache"), 0), "")
 }
 
 func TestSourceFolderRoundTrip(t *testing.T) {
@@ -229,9 +241,113 @@ func TestSourceWithoutCacherIsUnsupported(t *testing.T) {
 	startManager(t)
 	id := addFolder(t, t.TempDir())
 	wantErr(t, tSourceCacheStart(id, "a"), "unsupported:")
+	wantErr(t, tSourceIsCached(id, "a"), "unsupported:")
 	wantErr(t, tSourceCachedRanges(id, "a"), "unsupported:")
 	wantErr(t, tSourceUncache(id, "a"), "unsupported:")
 	wantErr(t, tSourcePrefetch(id, "a", 1, 1), "unsupported:")
+	var can bool
+	jok(t, tSourceCanCache(id), &can)
+	if can {
+		t.Error("a folder should not be able to cache")
+	}
+}
+
+func TestSourceVaultOnLocalFolderCannotCache(t *testing.T) {
+	startManager(t)
+	_, vaultDir := openCopy(t)
+	id := addFolder(t, filepath.Dir(vaultDir))
+	var vid string
+	jok(t, tSourceUnlock(id, filepath.Base(vaultDir), fixturePassword, false), &vid)
+	var can bool
+	jok(t, tSourceCanCache(vid), &can)
+	if can {
+		t.Error("a vault on a local folder should not be able to cache")
+	}
+}
+
+// fakeCacheReached says a "cacher" fake job has read its first bytes.
+var fakeCacheReached = make(chan struct{}, 8)
+
+func TestSourceCacheJob(t *testing.T) {
+	startManager(t)
+	var id string
+	jok(t, tSourceAdd("shimfake", `{"mode":"cacher"}`), &id)
+	var can bool
+	jok(t, tSourceCanCache(id), &can)
+	if !can {
+		t.Error("the fake can cache")
+	}
+	var cached bool
+	jok(t, tSourceIsCached(id, "a"), &cached)
+	if !cached {
+		t.Error("the fake reports every file cached")
+	}
+
+	var job string
+	jok(t, tSourceCacheStart(id, "a"), &job)
+	<-fakeCacheReached
+	rc, done, total, _ := tSourceCacheProgress(job)
+	if rc != 0 || done != fakeCachePrefix || total != fakeCacheSize {
+		t.Errorf("progress = %d, %d of %d", rc, done, total)
+	}
+	tSourceCacheCancel(job)
+	waitForCacheEvent(t, job, "cancelled:")
+	if rc, _, _, _ := tSourceCacheProgress(job); rc != -1 {
+		t.Errorf("a finished job reports %d, want -1", rc)
+	}
+
+	jok(t, tSourceCacheStart(id, "a"), &job)
+	<-fakeCacheReached
+	jok(t, tSourceRemove(id), nil)
+	waitForCacheEvent(t, job, "cancelled:")
+	if rc, _, _, _ := tSourceCacheProgress(job); rc != -1 {
+		t.Errorf("a job on a removed source reports %d, want -1", rc)
+	}
+}
+
+func waitForCacheEvent(t *testing.T, job, messagePrefix string) {
+	t.Helper()
+	waitUntil(t, "the cache event", func() bool {
+		tHost.Lock()
+		defer tHost.Unlock()
+		for _, raw := range tHost.events {
+			var e source.Event
+			if json.Unmarshal([]byte(raw), &e) == nil && e.Kind == "cache" && e.Job == job &&
+				strings.HasPrefix(e.Message, messagePrefix) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// A real connect failure reaches Swift with its code.
+func TestSourceReportsTheConnectError(t *testing.T) {
+	tResetSource()
+	t.Cleanup(tResetSource)
+	dir := t.TempDir()
+	if rc := tSourceInit(dir); rc != 0 {
+		t.Fatalf("init = %d", rc)
+	}
+	var id string
+	jok(t, tSourceAdd("shimfake", `{"mode":"writable"}`), &id)
+
+	tRestartManager(t, dir) // the next use has to connect
+	fakeConnectErr.Store(&gdrive.ErrAuth)
+	defer fakeConnectErr.Store(nil)
+
+	wantErr(t, tSourceMkdir(id, "m"), "auth:")
+	if n, msg := tSourceOpen(id, "f"); n != -1 || !strings.HasPrefix(msg, "auth:") {
+		t.Errorf("open = %d, %q", n, msg)
+	}
+}
+
+func tRestartManager(t *testing.T, dir string) {
+	t.Helper()
+	tDropManager()
+	if rc := tSourceInit(dir); rc != 0 {
+		t.Fatalf("init = %d", rc)
+	}
 }
 
 func TestSourceVaultUnlockAndSavedPassword(t *testing.T) {
@@ -355,8 +471,85 @@ func TestSourceLastAndRemove(t *testing.T) {
 	if r := tSourceRows(); !strings.Contains(r, `"ok":[]`) {
 		t.Errorf("rows after remove: %s", r)
 	}
-	if r := tSourceDelete("nope", "x"); !strings.Contains(r, "not_connected:") {
+	if r := tSourceDelete("nope", "x"); !strings.Contains(r, "no source nope") {
 		t.Errorf("unknown source: %s", r)
+	}
+}
+
+// gatedPuts holds every chunk upload until it is released or its request is
+// cancelled, so a Write can be caught while it is on the network.
+type gatedPuts struct {
+	reached, release chan struct{}
+	once             sync.Once
+}
+
+func (g *gatedPuts) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPut {
+		g.once.Do(func() { close(g.reached) })
+		select {
+		case <-g.release:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// Aborting while a Write is sending a chunk must stop the Write promptly, with
+// no race on the upload's buffer.
+func TestSourceAbortDuringDriveWrite(t *testing.T) {
+	startManager(t)
+	srv := drivetest.New()
+	defer srv.Close()
+	gate := &gatedPuts{reached: make(chan struct{}), release: make(chan struct{})}
+	defer close(gate.release)
+	drive.Default.Endpoints = func(c *gdrive.Config) {
+		fake := srv.Config()
+		c.APIBase, c.TokenURL, c.AuthURL = fake.APIBase, fake.TokenURL, fake.AuthURL
+		c.HTTPClient = &http.Client{Transport: gate}
+	}
+	defer func() { drive.Default.Endpoints = nil }()
+	tHost.Lock()
+	tHost.secrets[drive.RefreshTokenKey] = srv.Config().RefreshToken
+	tHost.Unlock()
+
+	var id string
+	jok(t, tSourceAdd("googleDrive", `{"clientID":"client","clientSecret":"secret"}`), &id)
+	w, msg := tSourceCreate(id, "big.bin")
+	if w <= 0 {
+		t.Fatalf("create = %d, %q", w, msg)
+	}
+	chunk := pattern(1, 8<<20) // one full upload chunk, so the Write goes to the network
+	wrote := make(chan int64, 1)
+	go func() {
+		n, _ := tSourceWrite(w, chunk)
+		wrote <- n
+	}()
+	select {
+	case <-gate.reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the chunk never started")
+	}
+	aborted := make(chan struct{})
+	go func() {
+		tSourceAbort(w)
+		close(aborted)
+	}()
+	select {
+	case n := <-wrote:
+		if n != -1 {
+			t.Errorf("interrupted write = %d, want -1", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Write did not stop after SourceAbort")
+	}
+	select {
+	case <-aborted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SourceAbort did not return")
+	}
+	if got := srv.Lookup("root", "big.bin"); got != "" {
+		t.Errorf("an aborted upload left %s", got)
 	}
 }
 
@@ -364,7 +557,15 @@ func TestSourceLastAndRemove(t *testing.T) {
 // cannot write at all and offers a button.
 type fakeType struct{}
 
-var fakeCloses, fakeActionRuns atomic.Int32
+var (
+	fakeCloses, fakeActionRuns atomic.Int32
+	fakeConnectErr             atomic.Pointer[error]
+)
+
+const (
+	fakeCacheSize   = 4096
+	fakeCachePrefix = 1024
+)
 
 func init() { source.Register(fakeType{}) }
 
@@ -377,11 +578,50 @@ func (fakeType) Fields() []source.Field {
 }
 
 func (fakeType) Connect(_ context.Context, cfg source.Config, _ source.Host) (source.Source, error) {
-	if cfg.Values["mode"] == "readonly" {
+	if e := fakeConnectErr.Load(); e != nil {
+		return nil, *e
+	}
+	switch cfg.Values["mode"] {
+	case "readonly":
 		return fakeReadOnly{}, nil
+	case "cacher":
+		return fakeCacher{}, nil
 	}
 	return fakeWritable{}, nil
 }
+
+// fakeCacher reads the start of a file, says so, and waits to be cancelled.
+type fakeCacher struct{ fakeReadOnly }
+
+func (fakeCacher) Cache(ctx context.Context, _ string, opts xfer.Options) error {
+	r := xfer.NewReader(ctx, func() (xfer.Source, error) { return fakeCacheFile{}, nil }, opts)
+	defer r.Close()
+	if _, err := io.ReadFull(r, make([]byte, fakeCachePrefix)); err != nil {
+		return err
+	}
+	fakeCacheReached <- struct{}{}
+	<-ctx.Done()
+	return ctx.Err()
+}
+func (fakeCacher) IsCached(string) bool                                 { return true }
+func (fakeCacher) Uncache(string) error                                 { return nil }
+func (fakeCacher) CachedFractions(string) [][2]float64                  { return nil }
+func (fakeCacher) Prefetch(context.Context, string, int64, int64) error { return nil }
+
+type fakeCacheFile struct{}
+
+func (fakeCacheFile) ReadAt(p []byte, off int64) (int, error) {
+	n := len(p)
+	if int64(n) > fakeCacheSize-off {
+		n = int(fakeCacheSize - off)
+	}
+	if n <= 0 {
+		return 0, io.EOF
+	}
+	return n, nil
+}
+func (fakeCacheFile) Close() error { return nil }
+func (fakeCacheFile) Size() int64  { return fakeCacheSize }
 
 type fakeReadOnly struct{}
 

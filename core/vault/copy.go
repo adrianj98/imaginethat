@@ -135,6 +135,13 @@ func (s *Session) CacheFile(ctx context.Context, plainPath string, opts xfer.Opt
 	return err
 }
 
+// CanCache reports whether the backend keeps local copies. Without that,
+// CacheFile only reads the file through and discards it.
+func (s *Session) CanCache() bool {
+	_, ok := s.fs.(Cacher)
+	return ok
+}
+
 // IsCached reports whether a Cacher backend holds a local copy of the file.
 // It is always false for other backends; they report their own caches.
 func (s *Session) IsCached(plainPath string) bool {

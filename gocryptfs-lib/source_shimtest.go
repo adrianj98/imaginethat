@@ -117,6 +117,9 @@ func tResetSource() {
 	tHost.videoData, tHost.videoResult, tHost.videoFile, tHost.videoSize = nil, nil, 0, 0
 }
 
+// tDropManager forgets the Manager only, like a relaunch.
+func tDropManager() { bridge.Store(nil) }
+
 func tSourceInit(dir string) int {
 	d := cstr(dir)
 	defer C.free(unsafe.Pointer(d))
@@ -199,10 +202,33 @@ func tSourcePrefetch(id, p string, head, tail int64) string {
 
 func tSourceRestore() { SourceRestore() }
 
-func tSourceConfigureCache(dir string, budget int64) {
+func tSourceConfigureCache(dir string, budget int64) string {
 	c := cstr(dir)
 	defer C.free(unsafe.Pointer(c))
-	SourceConfigureCache(c, C.int64_t(budget))
+	return tGoFree(SourceConfigureCache(c, C.int64_t(budget)))
+}
+
+func tSourceIsCached(id, p string) string { return tCall(SourceIsCached, id, p) }
+
+func tSourceCanCache(id string) string {
+	c := cstr(id)
+	defer C.free(unsafe.Pointer(c))
+	return tGoFree(SourceCanCache(c))
+}
+
+// tSourceCacheProgress returns the export's result and the counters.
+func tSourceCacheProgress(job string) (rc int, done, total, retries int64) {
+	c := cstr(job)
+	defer C.free(unsafe.Pointer(c))
+	var d, t, r C.int64_t
+	rc = int(SourceCacheProgress(c, &d, &t, &r))
+	return rc, int64(d), int64(t), int64(r)
+}
+
+func tSourceCacheCancel(job string) {
+	c := cstr(job)
+	defer C.free(unsafe.Pointer(c))
+	SourceCacheCancel(c)
 }
 
 func tSourceFileSize(file int64) int64 { return int64(SourceFileSize(C.int64_t(file))) }
@@ -287,6 +313,8 @@ func tSourceEveryExportBeforeInit() []string {
 	add(SourceBatches())
 	add(SourceRetryFailed(x))
 	add(SourceCacheStart(x, x))
+	add(SourceIsCached(x, x))
+	add(SourceCanCache(x))
 	add(SourceCachedRanges(x, x))
 	add(SourceUncache(x, x))
 	add(SourcePrefetch(x, x, 1, 1))
@@ -306,6 +334,12 @@ func tSourceEveryExportBeforeInit() []string {
 		out = append(out, C.GoString(r.error))
 	}
 	GocryptfsFreeDecryptResult(r)
+
+	var d, t, re C.int64_t
+	if SourceCacheProgress(x, &d, &t, &re) == -1 {
+		out = append(out, "not initialised")
+	}
+	SourceCacheCancel(x)
 
 	SourceRestore()
 	SourceBatchCancel(x)
