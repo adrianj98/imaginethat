@@ -110,6 +110,15 @@ func (h *handles[T]) remove(id C.int) {
 	delete(h.m, int(id))
 }
 
+// take removes the handle and returns what it held.
+func (h *handles[T]) take(id C.int) (T, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	v, ok := h.m[int(id)]
+	delete(h.m, int(id))
+	return v, ok
+}
+
 var errBadHandle = errors.New("not_found: no such handle")
 
 // --- Drive -----------------------------------------------------------------------

@@ -19,10 +19,14 @@ mkdir -p "$OUT"
 LIBDIR="$(cd "$(dirname "$LIB")" && pwd)"
 
 cc -std=c11 -Wall -Wextra -D_GNU_SOURCE -I"$REPO/CLibGocryptfs" \
-    -o "$OUT/api_test" "$HERE/api_test.c" -L"$LIBDIR" -lgocryptfs
+    -pthread -o "$OUT/api_test" "$HERE/api_test.c" -L"$LIBDIR" -lgocryptfs
 
-VAULT="$(mktemp -d "${TMPDIR:-/tmp}/imagethat-ctest.XXXXXX")"
-trap 'rm -rf "$VAULT"' EXIT
+# The vault gets a folder of its own, so the source tests can list it as a
+# subfolder.
+ROOT="$(mktemp -d "${TMPDIR:-/tmp}/imagethat-ctest.XXXXXX")"
+trap 'rm -rf "$ROOT"' EXIT
+VAULT="$ROOT/vault"
+mkdir "$VAULT"
 cp -R "$FIXTURE"/. "$VAULT"/
 # gocryptfs writes its bookkeeping files read-only; the copy must be writable.
 chmod -R u+w "$VAULT"

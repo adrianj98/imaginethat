@@ -12,6 +12,8 @@
  * Exits 0 when every check passes.
  */
 #include <dirent.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -138,6 +140,242 @@ static int count_entries(const char *dir) {
     return n;
 }
 
+/* A stub app for the source Manager: one saved secret, and it notes whether
+   any callback ran on the thread that called the library. */
+static pthread_t caller_thread;
+static atomic_int on_caller_thread;
+static atomic_int secret_sets;
+static atomic_int secret_gets;
+static atomic_int events;
+static pthread_mutex_t secret_mu = PTHREAD_MUTEX_INITIALIZER;
+static char *saved_secret;
+
+static void note_thread(void) {
+    if (pthread_equal(pthread_self(), caller_thread)) atomic_fetch_add(&on_caller_thread, 1);
+}
+
+static DecryptResult host_secret_get(void *ctx, const char *key) {
+    (void)ctx;
+    (void)key;
+    note_thread();
+    atomic_fetch_add(&secret_gets, 1);
+    DecryptResult r = {0};
+    pthread_mutex_lock(&secret_mu);
+    if (saved_secret) {
+        r.size = (int64_t)strlen(saved_secret);
+        r.data = malloc((size_t)r.size);
+        memcpy(r.data, saved_secret, (size_t)r.size);
+    }
+    pthread_mutex_unlock(&secret_mu);
+    return r;
+}
+
+static char *host_secret_set(void *ctx, const char *key, const char *value) {
+    (void)ctx;
+    (void)key;
+    note_thread();
+    atomic_fetch_add(&secret_sets, 1);
+    pthread_mutex_lock(&secret_mu);
+    free(saved_secret);
+    saved_secret = strdup(value);
+    pthread_mutex_unlock(&secret_mu);
+    return NULL;
+}
+
+static char *host_secret_delete(void *ctx, const char *key) {
+    (void)ctx;
+    (void)key;
+    note_thread();
+    return NULL;
+}
+
+static void host_open_url(void *ctx, const char *url) {
+    (void)ctx;
+    (void)url;
+    note_thread();
+}
+
+static void host_emit(void *ctx, const char *event) {
+    (void)ctx;
+    note_thread();
+    if (strstr(event, "\"Kind\":\"sidebar\"")) atomic_fetch_add(&events, 1);
+}
+
+static DecryptResult host_decode_image(void *ctx, const void *data, int64_t size, const char *ext, int max_edge) {
+    (void)ctx;
+    (void)data;
+    (void)size;
+    (void)ext;
+    (void)max_edge;
+    note_thread();
+    return (DecryptResult){0};
+}
+
+static DecryptResult host_decode_video(void *ctx, int64_t file, const char *ext, int max_edge) {
+    (void)ctx;
+    (void)file;
+    (void)ext;
+    (void)max_edge;
+    note_thread();
+    return (DecryptResult){0};
+}
+
+/* Copies the string in {"ok":"..."} into out; returns 0 when r is anything else. */
+static int ok_string(const char *r, char *out, size_t cap) {
+    const char *prefix = "{\"ok\":\"";
+    size_t plen = strlen(prefix);
+    if (!r || strncmp(r, prefix, plen) != 0) return 0;
+    const char *end = strchr(r + plen, '"');
+    if (!end || (size_t)(end - (r + plen)) >= cap) return 0;
+    memcpy(out, r + plen, (size_t)(end - (r + plen)));
+    out[end - (r + plen)] = 0;
+    return 1;
+}
+
+/* Frees a JSON result after checking it; returns whether it was {"ok":...}. */
+static int ok_free(char *r) {
+    int ok = r && strncmp(r, "{\"ok\":", 6) == 0;
+    SourceFree(r);
+    return ok;
+}
+
+/* Whether the JSON result contains needle. Frees it. */
+static int contains_free(char *r, const char *needle) {
+    int found = r && strstr(r, needle) != NULL;
+    SourceFree(r);
+    return found;
+}
+
+static int wait_for(atomic_int *counter, int at_least) {
+    for (int i = 0; i < 500; i++) {
+        if (atomic_load(counter) >= at_least) return 1;
+        usleep(10000);
+    }
+    return 0;
+}
+
+static void test_sources(const char *vault, const char *password, const uint8_t *want_photo, size_t want_photo_len) {
+    printf("--- sources ---\n");
+    caller_thread = pthread_self();
+
+    /* Before init every call reports an error instead of crashing. */
+    CHECK(contains_free(SourceRows(), "\"error\":"), "SourceRows before init is an error");
+    char *early = NULL;
+    CHECK(SourceOpen("x", "y", &early) == -1 && early != NULL, "SourceOpen before init is an error");
+    SourceFree(early);
+    DecryptResult th0 = SourceThumbnail("x", "y", 64);
+    CHECK(th0.error != NULL, "SourceThumbnail before init is an error");
+    GocryptfsFreeDecryptResult(th0);
+    SourceCancelAll();
+
+    char config_dir[] = "/tmp/imagethat-ctest-sources.XXXXXX";
+    CHECK(mkdtemp(config_dir) != NULL, "temp source config dir");
+    SourceHost host = {NULL, host_secret_get, host_secret_set, host_secret_delete,
+                       host_open_url, host_emit, host_decode_image, host_decode_video};
+    CHECK(SourceManagerInit(config_dir, host) == 0, "SourceManagerInit");
+    CHECK(SourceManagerInit(config_dir, host) == -4, "second SourceManagerInit is refused");
+    SourceRestore();
+    CHECK(contains_free(SourceTypes(), "\"folder\""), "SourceTypes lists the folder type");
+
+    /* The folder holding the vault, so the listing can mark it. */
+    char parent[4096];
+    snprintf(parent, sizeof parent, "%s", vault);
+    char *slash = strrchr(parent, '/');
+    CHECK(slash != NULL, "vault has a parent folder");
+    *slash = 0;
+    char values[4200];
+    snprintf(values, sizeof values, "{\"path\":\"%s\"}", parent);
+
+    char sid[128] = {0};
+    char *added = SourceAdd("folder", values);
+    CHECK(ok_string(added, sid, sizeof sid), "SourceAdd returns an ID (%s)", added ? added : "NULL");
+    SourceFree(added);
+    CHECK(wait_for(&events, 1), "a sidebar event arrives");
+
+    char *listed = SourceList(sid, "");
+    CHECK(listed && strstr(listed, "\"Name\":\"vault\"") && strstr(listed, "\"VaultRoot\":true"),
+          "SourceList marks the vault folder (%s)", listed ? listed : "NULL");
+    SourceFree(listed);
+    CHECK(contains_free(SourceList("nope", ""), "\"error\":"), "SourceList on an unknown ID is an error");
+
+    CHECK(contains_free(SourceUnlock(sid, "vault", "wrong", 0), "wrong_password:"),
+          "SourceUnlock with a bad password reports wrong_password");
+    char vid[128] = {0};
+    char *unlocked = SourceUnlock(sid, "vault", password, 1);
+    CHECK(ok_string(unlocked, vid, sizeof vid), "SourceUnlock returns a vault ID (%s)", unlocked ? unlocked : "NULL");
+    SourceFree(unlocked);
+    CHECK(atomic_load(&secret_sets) == 1, "SourceUnlock with save stores the password");
+    CHECK(ok_free(SourceLock(vid)), "SourceLock");
+    int gets_before = atomic_load(&secret_gets);
+    unlocked = SourceUnlock(sid, "vault", "", 0);
+    CHECK(ok_string(unlocked, vid, sizeof vid) && atomic_load(&secret_gets) > gets_before,
+          "SourceUnlock with an empty password uses the saved one");
+    SourceFree(unlocked);
+
+    char *err = NULL;
+    int64_t file = SourceOpen(vid, "photo.jpg", &err);
+    CHECK(file > 0 && err == NULL, "SourceOpen(photo.jpg)");
+    CHECK(SourceFileSize(file) == (int64_t)want_photo_len, "SourceFileSize matches the plaintext");
+    uint8_t *ranged = malloc(want_photo_len);
+    int64_t off = 0;
+    while (off < (int64_t)want_photo_len) {
+        int64_t want = (int64_t)want_photo_len - off < 4097 ? (int64_t)want_photo_len - off : 4097;
+        int64_t got = SourceReadAt(file, off, ranged + off, want, &err);
+        if (got <= 0) break;
+        off += got;
+    }
+    CHECK(off == (int64_t)want_photo_len && memcmp(ranged, want_photo, want_photo_len) == 0,
+          "SourceReadAt in 4097-byte chunks reassembles photo.jpg");
+    free(ranged);
+    uint8_t byte;
+    CHECK(SourceReadAt(file, (int64_t)want_photo_len, &byte, 1, &err) == 0 && err == NULL, "SourceReadAt at the end reads nothing");
+    SourceCloseFile(file);
+    CHECK(SourceFileSize(file) == -1, "a closed file handle is invalid");
+    CHECK(SourceReadAt(file, 0, &byte, 1, &err) == -1 && err != NULL, "SourceReadAt on a closed handle is an error");
+    SourceFree(err);
+    err = NULL;
+
+    DecryptResult th = SourceThumbnail(vid, "photo.jpg", 64);
+    CHECK(th.error == NULL && th.size > 4 && ((uint8_t *)th.data)[0] == 0xFF && ((uint8_t *)th.data)[1] == 0xD8,
+          "SourceThumbnail returns a JPEG (%lld bytes)", (long long)th.size);
+    CHECK(!dir_contains(config_dir, th.data, 32), "stored previews hold no plaintext");
+    GocryptfsFreeDecryptResult(th);
+
+    uint8_t marker[8192];
+    pattern_bytes(77, sizeof marker, marker);
+    int64_t w = SourceCreate(vid, "written/abort.bin", &err);
+    CHECK(w > 0 && err == NULL, "SourceCreate");
+    CHECK(SourceWrite(w, marker, sizeof marker, &err) == (int64_t)sizeof marker, "SourceWrite");
+    SourceAbort(w);
+    CHECK(contains_free(SourceCommit(w), "\"error\":"), "an aborted writer is gone");
+    CHECK(SourceOpen(vid, "written/abort.bin", &err) == -1 && err != NULL, "an aborted write leaves nothing");
+    SourceFree(err);
+    err = NULL;
+
+    w = SourceCreate(vid, "written/file.bin", &err);
+    CHECK(w > 0 && SourceWrite(w, marker, sizeof marker, &err) == (int64_t)sizeof marker, "second SourceCreate and SourceWrite");
+    CHECK(ok_free(SourceCommit(w)), "SourceCommit");
+    file = SourceOpen(vid, "written/file.bin", &err);
+    CHECK(file > 0 && SourceFileSize(file) == (int64_t)sizeof marker, "committed file has its size");
+    SourceCloseFile(file);
+    CHECK(!dir_contains(vault, marker + 2000, 64), "written plaintext is not on disk");
+    CHECK(ok_free(SourceRename(vid, "written/file.bin", "written/moved.bin")), "SourceRename");
+    CHECK(ok_free(SourceMkdir(vid, "written/sub")), "SourceMkdir");
+    CHECK(ok_free(SourceDelete(vid, "written")), "SourceDelete");
+    CHECK(contains_free(SourceCacheStart(sid, "vault"), "unsupported:"), "SourceCacheStart on a folder is unsupported");
+
+    CHECK(contains_free(SourceActions(sid), "{\"ok\":[]}"), "SourceActions is empty for a folder");
+    CHECK(ok_free(SourceSetLast(sid, "vault")), "SourceSetLast");
+    CHECK(contains_free(SourceLast(), sid), "SourceLast returns the location");
+    CHECK(contains_free(SourceRows(), "\"SourceID\":"), "SourceRows lists the source");
+    CHECK(ok_free(SourceRemove(sid)), "SourceRemove");
+    CHECK(contains_free(SourceRows(), "{\"ok\":[]}"), "SourceRows is empty after remove");
+
+    CHECK(atomic_load(&on_caller_thread) == 0, "no callback ran on the calling thread");
+    CHECK(!dir_contains(vault, want_photo + 1000, 64), "no plaintext in the vault folder after the source tests");
+    CHECK(!dir_contains(config_dir, want_photo + 1000, 64), "no plaintext in the config folder after the source tests");
+}
+
 int main(int argc, char **argv) {
     if (argc != 4) {
         fprintf(stderr, "usage: %s <vault dir> <password> <plain dir>\n", argv[0]);
@@ -185,7 +423,6 @@ int main(int argc, char **argv) {
     CHECK(photo_ranged && memcmp(photo_ranged, want_photo, want_photo_len) == 0,
           "ReadRange in 4097-byte chunks reassembles photo.jpg");
     free(photo_ranged);
-    free(want_photo);
 
     DecryptResult whole = GocryptfsDecryptFile(sid, "large.bin");
     CHECK(whole.error == NULL && whole.size == 100000, "DecryptFile(large.bin) yields 100000 bytes");
@@ -342,6 +579,9 @@ int main(int argc, char **argv) {
     GocryptfsFreeListResult(closed);
     GocryptfsClose(sid); /* double close must be harmless */
 
+    test_sources(vault, password, want_photo, want_photo_len);
+
+    free(want_photo);
     free(import);
     printf("\n%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

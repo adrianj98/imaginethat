@@ -30,6 +30,7 @@ const (
 	Cancelled           = "cancelled"
 	NotConnected        = "not_connected"
 	Auth                = "auth"
+	Unsupported         = "unsupported"
 )
 
 // Code returns err's code, or "" for an error without one.
@@ -65,6 +66,8 @@ func Code(err error) string {
 		return NotConnected
 	case errors.Is(err, drive.ErrAuth):
 		return Auth
+	case errors.Is(err, errors.ErrUnsupported):
+		return Unsupported
 	}
 	return ""
 }
