@@ -695,3 +695,9 @@ User request: "close the gap", after my list of what a copy did not survive.
 - **Mac, UI:** Retry Failed in the Copies window. Quitting during a copy asks first, and a confirmed quit waits up to 3 s so temp files get cleaned up.
 - **Checked:** `go test ./...` in core, `make web-test`, `make golib-test` 69/0, `make test-logic` 106/0 three times, then 110/0 once with the real-vault and server size checks added.
 - **Not checked:** a real outage against a real SMB share or server, the Retry Failed button and the quit prompt in the running app, and Android and web UI (they get the engine change only).
+
+## 2026-11-09 — Research: Insta360 and GoPro as Wi-Fi file sources
+User request: find out whether ImageThat can browse and copy from an Insta360 camera over Wi-Fi, and later GoPro too. Research only, no product code.
+- **docs/superpowers/specs/2026-11-09-insta360-wifi-research.md:** new report. Recommends a narrow Mac-only build on OSC and plain HTTP, formats work first, local vaults only, USB as the bulk route. *Why:* the desktop SDK is USB only with no Mac build, and OSC worked on a real X5 with no application.
+- **Checked on one X5 (firmware 1.11.10), three runs of a throwaway read-only probe kept outside the repo:** listing, HTTP Range, resume with a matching SHA-256, 17 to 33 MB/s, no default route while on the camera's Wi-Fi. AVFoundation opens `.insv` and `.lrv` only when treated as `.mp4`.
+- **Not checked:** any transfer over about 30 s, photos, ImageThat itself connecting (Terminal is exempt from Local Network privacy), any GoPro or other Insta360 model. The user saw the camera shut down and restart by itself; the probe did not measure that, and the cause is unknown.
