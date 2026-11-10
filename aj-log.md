@@ -701,3 +701,8 @@ User request: find out whether ImageThat can browse and copy from an Insta360 ca
 - **docs/superpowers/specs/2026-11-09-insta360-wifi-research.md:** new report. Recommends a narrow Mac-only build on OSC and plain HTTP, formats work first, local vaults only, USB as the bulk route. *Why:* the desktop SDK is USB only with no Mac build, and OSC worked on a real X5 with no application.
 - **Checked on one X5 (firmware 1.11.10), three runs of a throwaway read-only probe kept outside the repo:** listing, HTTP Range, resume with a matching SHA-256, 17 to 33 MB/s, no default route while on the camera's Wi-Fi. AVFoundation opens `.insv` and `.lrv` only when treated as `.mp4`.
 - **Not checked:** any transfer over about 30 s, photos, ImageThat itself connecting (Terminal is exempt from Local Network privacy), any GoPro or other Insta360 model. The user saw the camera shut down and restart by itself; the probe did not measure that, and the cause is unknown.
+
+## 2026-11-09 — Design: one Add Source flow
+User request: make each file source pluggable and added the same way, then an X5 interface beyond copying.
+- **docs/superpowers/specs/2026-11-09-add-source-design.md:** new spec for stage 1 of 3. Built-in source modules over the existing `AppState` code, one Add Source sheet, sidebar sections grouped by type, and added folders and vaults that stay listed. *Why:* the user chose modules over a rewrite, which keeps working vault and Keychain code untouched. The X5 source and its control panel get their own specs later.
+- **Not checked:** nothing is built yet, this is a design only.
