@@ -613,4 +613,63 @@ func TestEmitNeverUnderLock(t *testing.T) {
 	}
 }
 
+func TestListReturnsStoreAndConnectErrors(t *testing.T) {
+	ctx := context.Background()
+	dir, host := t.TempDir(), newMemHost()
+	mt := newMgrType(t, false)
+	m, _ := newManager(t, dir, host)
+	id, err := m.Add(ctx, mt.info.ID, map[string]string{"address": "a", "pw": "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, _ := newManager(t, dir, host)
+	m2.Restore(ctx)
+
+	storeErr := errors.New("touch id cancelled")
+	host.getErr = storeErr
+	if _, err := m2.List(ctx, id, ""); !errors.Is(err, storeErr) {
+		t.Errorf("List with a failing store = %v", err)
+	}
+	if _, err := m2.UnlockVault(ctx, id, "", "x", false); !errors.Is(err, storeErr) {
+		t.Errorf("UnlockVault with a failing store = %v", err)
+	}
+	if r, _ := rowByID(m2.Rows(), id); r.Status != "ready" {
+		t.Errorf("status after store failure = %q, want ready", r.Status)
+	}
+	host.getErr = nil
+
+	connErr := errors.New("tls: bad certificate")
+	mt.failWith = connErr
+	if _, err := m2.List(ctx, id, ""); !errors.Is(err, connErr) {
+		t.Errorf("List with a failing Connect = %v", err)
+	}
+}
+
+func TestUnlockOpenVaultChecksPassword(t *testing.T) {
+	ctx := context.Background()
+	host := newMemHost()
+	m, _ := newManager(t, t.TempDir(), host)
+	id, err := m.Add(ctx, "folder", map[string]string{"path": vaultFolder(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vid, err := m.UnlockVault(ctx, id, "v", testPassword, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UnlockVault(ctx, id, "v", "wrong", false); errcode.Code(err) != errcode.WrongPassword {
+		t.Errorf("wrong password on an open vault = %v", err)
+	}
+	again, err := m.UnlockVault(ctx, id, "v", testPassword, true)
+	if err != nil || again != vid {
+		t.Errorf("good password on an open vault = %q, %v; want %q", again, err, vid)
+	}
+	if len(host.secrets) != 1 {
+		t.Errorf("password not saved: %v", host.secrets)
+	}
+	if again, err := m.UnlockVault(ctx, id, "v", "", false); err != nil || again != vid {
+		t.Errorf("empty password on an open vault = %q, %v", again, err)
+	}
+}
+
 var _ = folder.Default

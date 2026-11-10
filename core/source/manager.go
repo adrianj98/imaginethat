@@ -428,18 +428,25 @@ func cleanRoot(root string) string { return strings.Trim(path.Clean("/"+root), "
 
 // Source returns the connected source for id, connecting it the first time.
 // It returns false for an ID it does not know, a source that is offline, or
-// one that fails to connect; Rows then says offline. An ID from UnlockVault
-// returns that vault.
+// one that fails to connect. An ID from UnlockVault returns that vault.
 func (m *Manager) Source(id string) (Source, bool) {
+	s, err := m.open(context.Background(), id)
+	return s, err == nil
+}
+
+// open is Source with the reason it failed. A source that cannot be reached
+// gives an error that wraps errUnavailable; a failed secret store or Connect
+// gives that error itself.
+func (m *Manager) open(ctx context.Context, id string) (Source, error) {
 	m.mu.Lock()
 	if v, ok := m.vaults[id]; ok {
 		m.mu.Unlock()
-		return v.src, true
+		return v.src, nil
 	}
 	sv, ok := m.find(id)
 	m.mu.Unlock()
 	if !ok {
-		return nil, false
+		return nil, fmt.Errorf("source: no source %s", id)
 	}
 
 	avail := m.available(sv)
@@ -452,49 +459,57 @@ func (m *Manager) Source(id string) (Source, bool) {
 		m.changed(id)
 	}
 	if !avail {
-		return nil, false
+		return nil, fmt.Errorf("source: %s is not available", sv.Name)
 	}
 	if h != nil {
-		return h, true
+		return h, nil
 	}
-	return m.connect(sv)
+	return m.connect(ctx, sv)
 }
 
-func (m *Manager) connect(sv Saved) (Source, bool) {
+func (m *Manager) connect(ctx context.Context, sv Saved) (Source, error) {
 	t, _ := Lookup(sv.TypeID)
 	m.mu.Lock()
 	m.connecting[sv.ID] = true
 	m.mu.Unlock()
 	m.changed(sv.ID)
 
-	src, err := m.dial(t, sv)
+	vals, err := m.loadValues(t, sv)
+	var src Source
+	storeFailed := err != nil // a failed store says nothing about the source
+	if err == nil {
+		src, err = t.Connect(ctx, Config{ID: sv.ID, Values: vals}, m.host)
+	}
 
 	m.mu.Lock()
 	delete(m.connecting, sv.ID)
 	_, stillSaved := m.find(sv.ID)
 	if err != nil || !stillSaved {
-		m.offline[sv.ID] = stillSaved
+		if !storeFailed {
+			m.offline[sv.ID] = stillSaved
+		}
 		m.mu.Unlock()
 		if err == nil {
 			src.Close()
+			err = fmt.Errorf("source: no source %s", sv.ID)
 		}
 		m.changed(sv.ID)
-		return nil, false
+		return nil, err
 	}
-	if existing, ok := m.handles[sv.ID]; ok { // a concurrent Source won
+	if existing, ok := m.handles[sv.ID]; ok { // a concurrent open won
 		m.mu.Unlock()
 		src.Close()
 		m.changed(sv.ID)
-		return existing, true
+		return existing, nil
 	}
 	m.handles[sv.ID] = src
 	m.mu.Unlock()
 	m.changed(sv.ID)
-	return src, true
+	return src, nil
 }
 
-// dial connects sv with its secrets loaded back into the config.
-func (m *Manager) dial(t Type, sv Saved) (Source, error) {
+// loadValues is sv's config with its secrets read back in.
+func (m *Manager) loadValues(t Type, sv Saved) (map[string]string, error) {
 	vals := map[string]string{}
 	for k, v := range sv.Config {
 		vals[k] = v
@@ -511,15 +526,15 @@ func (m *Manager) dial(t Type, sv Saved) (Source, error) {
 			vals[f.ID] = v
 		}
 	}
-	return t.Connect(context.Background(), Config{ID: sv.ID, Values: vals}, m.host)
+	return vals, nil
 }
 
 // List lists path in the source id, marking the folders that hold vaults.
 // Every listing goes through it.
 func (m *Manager) List(ctx context.Context, id, p string) ([]Entry, error) {
-	s, ok := m.Source(id)
-	if !ok {
-		return nil, fmt.Errorf("source: %s is not available", id)
+	s, err := m.open(ctx, id)
+	if err != nil {
+		return nil, err
 	}
 	entries, err := s.List(ctx, p)
 	if err != nil {
@@ -590,10 +605,10 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 // wrong-password error. With save, a good password is saved for next time.
 func (m *Manager) UnlockVault(ctx context.Context, id, root, password string, save bool) (string, error) {
 	m.mu.Lock()
+	existing := ""
 	for vid, v := range m.vaults {
 		if v.parent == id && cleanRoot(v.root) == cleanRoot(root) {
-			m.mu.Unlock()
-			return vid, nil
+			existing = vid
 		}
 	}
 	_, saved := m.find(id)
@@ -601,9 +616,12 @@ func (m *Manager) UnlockVault(ctx context.Context, id, root, password string, sa
 	if !saved {
 		return "", fmt.Errorf("source: no source %s", id)
 	}
-	parent, ok := m.Source(id)
-	if !ok {
-		return "", fmt.Errorf("source: %s is not available", id)
+	if existing != "" && password == "" {
+		return existing, nil
+	}
+	parent, err := m.open(ctx, id)
+	if err != nil {
+		return "", err
 	}
 	keyer, hasKey := parent.(interface{ VaultKey(string) string })
 	key := ""
@@ -640,6 +658,13 @@ func (m *Manager) UnlockVault(ctx context.Context, id, root, password string, sa
 		m.mu.Unlock()
 		src.Close()
 		return "", fmt.Errorf("source: no source %s", id)
+	}
+	for evid, v := range m.vaults { // already open: keep that one
+		if v.parent == id && cleanRoot(v.root) == cleanRoot(root) {
+			m.mu.Unlock()
+			src.Close()
+			return evid, nil
+		}
 	}
 	m.vaults[vid] = &openVault{parent: id, root: root, src: src}
 	m.mu.Unlock()

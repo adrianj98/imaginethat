@@ -780,3 +780,7 @@ User direction: vaults sit one level above the transport so any source can have 
 - **core/source/source.go:** optional `Namer`, `Availability` and `Normalizer` on a `Type`, so the Manager has no per-type branches. **folder, server:** implement them (folder: base name, stat, absolute path; server: host, `NormalizeAddress`).
 - **core/source/registry_test.go:** `TestRegistry` uses unique IDs per run so `-count=2` no longer panics.
 - **Tests:** manager_test.go covers round trip, no secrets in file, lazy connect, offline folder, duplicates, single instance, remove/last, vault unlock with saved passwords, locked-at-launch, emit outside the lock; plus Namer/Availability/Normalizer tests in folder and server.
+
+## 2026-11-09 — Task 6 fix round 1
+- **core/source/manager.go:** new internal `open(ctx, id)` returns why a source failed; `Source` wraps it, `List` and `UnlockVault` use it. A `SecretGet` failure or a `Connect` error now reaches the caller, and a store failure no longer marks the source offline. *Why:* a cancelled Touch ID looked like an offline server. `UnlockVault` on an already-unlocked vault short-circuits only for an empty password; otherwise the password is checked through `Unlock`, saved if asked, the extra session closed and the existing ID returned. *Why:* a wrong password reported success and `save` was ignored.
+- **core/source/manager_test.go:** `TestListReturnsStoreAndConnectErrors`, `TestUnlockOpenVaultChecksPassword`.
