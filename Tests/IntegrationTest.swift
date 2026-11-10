@@ -361,7 +361,7 @@ enum GoSourceTest {
     }
 
     static func checkFolder(bridge: SourceBridge, folderID: String, plain: URL, check: Check) async {
-        let source = GoSource(sourceID: folderID, name: "plain")
+        let source = await GoSource.make(sourceID: folderID, name: "plain")
         do {
             let items = try await source.listMedia()
             check("GoSource lists the fixture folder", items.map(\.name) == ["blue.png", "green.png", "red.png"],
@@ -374,6 +374,7 @@ enum GoSourceTest {
             let dirs = try await source.listSubdirectories()
             check("listSubdirectories returns the directories, not hidden ones",
                   dirs.map(\.name) == ["album"] && dirs.first?.relativePath == "album", "got \(dirs)")
+            check("an ordinary folder is not a vault root", dirs.first?.isVaultRoot == false, "got \(dirs)")
 
             let album = source.source(at: "album")
             check("a child source keeps its path", album.currentPath == "album", "got \(album.currentPath)")
@@ -412,12 +413,10 @@ enum GoSourceTest {
         await expectError("a missing folder reports not_found", code: "not_found", check) {
             _ = try await source.source(at: "absent").listMedia()
         }
-        check("canCache is off without make", !source.canCache, "")
-        let made = await GoSource.make(sourceID: folderID, name: "plain")
-        check("a folder cannot cache", !made.canCache, "")
-        let ranges = await made.cachedRanges(for: MediaItem(name: "red.png",
-                                                            url: URL(string: "imagethat-source://\(folderID)/red.png")!,
-                                                            mediaType: .image))
+        check("a folder cannot cache", !source.canCache, "")
+        let ranges = await source.cachedRanges(for: MediaItem(name: "red.png",
+                                                              url: URL(string: "imagethat-source://\(folderID)/red.png")!,
+                                                              mediaType: .image))
         check("a folder has no cached ranges", ranges.isEmpty, "got \(ranges)")
     }
 
@@ -518,6 +517,11 @@ enum GoSourceTest {
             let parentID = try await bridge.add(typeID: "folder", values: ["path": "/tmp/imagethat-test"])
             let entries = try await bridge.list(sourceID: parentID, path: "")
             check("the vault folder is marked", entries.first { $0.name == "vault" }?.vaultRoot == true, "got \(entries)")
+
+            let parent = await GoSource.make(sourceID: parentID, name: "imagethat-test")
+            let subdirectories = try await parent.listSubdirectories()
+            check("a folder holding a vault lists it as a vault root",
+                  subdirectories.first { $0.name == "vault" }?.isVaultRoot == true, "got \(subdirectories)")
 
             await expectError("a wrong vault password is refused", code: "wrong_password", check) {
                 _ = try await bridge.unlock(sourceID: parentID, root: "vault", password: "nope", save: false)

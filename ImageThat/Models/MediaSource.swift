@@ -5,10 +5,13 @@ import AVFoundation
 public struct SubdirectoryEntry: Sendable {
     public let name: String
     public let relativePath: String  // relative to source root
+    /// The folder holds a vault, so it opens through unlocking, not by listing it.
+    public let isVaultRoot: Bool
 
-    public init(name: String, relativePath: String) {
+    public init(name: String, relativePath: String, isVaultRoot: Bool = false) {
         self.name = name
         self.relativePath = relativePath
+        self.isVaultRoot = isVaultRoot
     }
 }
 

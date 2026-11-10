@@ -12,10 +12,6 @@ public final class GoSource: WritableMediaSource, OfflineCaching {
 
     private let bridge = SourceBridge.shared
 
-    public convenience init(sourceID: String, name: String, currentPath: String = "") {
-        self.init(sourceID: sourceID, name: name, currentPath: currentPath, canCache: false)
-    }
-
     private init(sourceID: String, name: String, currentPath: String, canCache: Bool) {
         self.sourceID = sourceID
         self.rootDisplayName = name
@@ -23,7 +19,8 @@ public final class GoSource: WritableMediaSource, OfflineCaching {
         self.canCache = canCache
     }
 
-    /// `canCache` is read from views, so it is resolved here, once.
+    /// The only way to get a `GoSource`: `canCache` is read from views, so it
+    /// is resolved here, once.
     public static func make(sourceID: String, name: String, currentPath: String = "") async -> GoSource {
         let canCache = (try? await SourceBridge.shared.canCache(sourceID: sourceID)) ?? false
         return GoSource(sourceID: sourceID, name: name, currentPath: currentPath, canCache: canCache)
@@ -51,7 +48,7 @@ public final class GoSource: WritableMediaSource, OfflineCaching {
     public func listSubdirectories() async throws -> [SubdirectoryEntry] {
         try await visibleEntries()
             .filter { $0.kind == .dir }
-            .map { SubdirectoryEntry(name: $0.name, relativePath: joined(currentPath, $0.name)) }
+            .map { SubdirectoryEntry(name: $0.name, relativePath: joined(currentPath, $0.name), isVaultRoot: $0.vaultRoot) }
     }
 
     private func visibleEntries() async throws -> [SourceEntry] {
