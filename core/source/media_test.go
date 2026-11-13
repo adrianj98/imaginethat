@@ -30,6 +30,16 @@ func TestClassify(t *testing.T) {
 	if k, ct := source.Classify("a.mov"); k != source.KindVideo || ct != "video/quicktime" {
 		t.Errorf("Classify(a.mov) = %q, %q", k, ct)
 	}
+	for name, want := range map[string]string{
+		"VID_001.insv": "video/mp4", "LRV_001.LRV": "video/mp4",
+	} {
+		if k, ct := source.Classify(name); k != source.KindVideo || ct != want {
+			t.Errorf("Classify(%q) = %q, %q, want video and %q", name, k, ct, want)
+		}
+	}
+	if k, ct := source.Classify("IMG_001.insp"); k != source.KindImage || ct != "image/jpeg" {
+		t.Errorf("Classify(IMG_001.insp) = %q, %q, want image and image/jpeg", k, ct)
+	}
 	if k, ct := source.Classify("a.txt"); k != source.KindOther || ct != "" {
 		t.Errorf("Classify(a.txt) = %q, %q, want other and no content type", k, ct)
 	}

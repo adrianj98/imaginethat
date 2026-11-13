@@ -11,8 +11,10 @@ import (
 var (
 	imageExtensions = setOf("jpg", "jpeg", "png", "heic", "heif", "tiff", "tif",
 		"bmp", "gif", "webp", "raw", "cr2", "cr3", "nef",
-		"arw", "dng", "orf", "rw2", "pef", "srw", "raf")
-	videoExtensions = setOf("mp4", "mov", "m4v", "avi", "mkv", "webm")
+		"arw", "dng", "orf", "rw2", "pef", "srw", "raf",
+		"insp")
+	videoExtensions = setOf("mp4", "mov", "m4v", "avi", "mkv", "webm",
+		"insv", "lrv")
 )
 
 // contentTypes pins the types the system table may lack or vary on.
@@ -20,6 +22,9 @@ var contentTypes = map[string]string{
 	"mp4": "video/mp4", "m4v": "video/x-m4v", "mov": "video/quicktime",
 	"avi": "video/x-msvideo", "mkv": "video/x-matroska", "webm": "video/webm",
 	"heic": "image/heic", "heif": "image/heif",
+	// Insta360 files are MP4 and JPEG under their own extensions, and the
+	// player refuses them unless told so.
+	"insv": "video/mp4", "lrv": "video/mp4", "insp": "image/jpeg",
 }
 
 func setOf(s ...string) map[string]bool {

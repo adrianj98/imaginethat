@@ -26,16 +26,35 @@ var imageExtensions = map[string]bool{
 	"raw": true, "cr2": true, "cr3": true, "nef": true, "arw": true,
 	"dng": true, "orf": true, "rw2": true, "pef": true, "srw": true,
 	"raf": true,
+	// Insta360 photo: a JPEG of both lenses with a trailer after it.
+	"insp": true,
 }
 
 var videoExtensions = map[string]bool{
 	"mp4": true, "mov": true, "m4v": true, "avi": true, "mkv": true,
 	"webm": true,
+	// Insta360 video and its low-resolution proxy: MP4 with a trailer after it.
+	"insv": true, "lrv": true,
 }
 
 // Extension returns a file's lowercased extension without the dot.
 func Extension(name string) string {
 	return strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
+}
+
+// decoderExtensions maps an extension no decoder knows to the format the
+// bytes are in.
+var decoderExtensions = map[string]string{"insv": "mp4", "lrv": "mp4", "insp": "jpg"}
+
+// DecoderExtension returns the extension to hand a decoder for name: the
+// format the bytes are in, which for Insta360 files is not what the name says.
+// AVFoundation refuses an .insv by name and plays the same bytes as .mp4.
+func DecoderExtension(name string) string {
+	ext := Extension(name)
+	if as, ok := decoderExtensions[ext]; ok {
+		return as
+	}
+	return ext
 }
 
 // ClassifyMedia reports how a file should be presented.
@@ -73,7 +92,7 @@ func IsBrowserDecodableImage(name string) bool {
 // decrypting a prefix of every file.
 func ContentType(name string) string {
 	switch Extension(name) {
-	case "jpg", "jpeg":
+	case "jpg", "jpeg", "insp":
 		return "image/jpeg"
 	case "png":
 		return "image/png"
@@ -93,7 +112,7 @@ func ContentType(name string) string {
 		return "image/x-adobe-dng"
 	case "cr2", "cr3", "nef", "arw", "orf", "rw2", "pef", "srw", "raf", "raw":
 		return "image/x-dcraw"
-	case "mp4", "m4v":
+	case "mp4", "m4v", "insv", "lrv":
 		return "video/mp4"
 	case "mov":
 		return "video/quicktime"

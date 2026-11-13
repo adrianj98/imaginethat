@@ -8,6 +8,8 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -128,10 +130,12 @@ func TestGetNoPreviewCases(t *testing.T) {
 type fakeDecoder struct {
 	images, videos atomic.Int32
 	fail           bool
+	exts           sync.Map // extension each decoder call was given
 }
 
 func (d *fakeDecoder) Image(data []byte, ext string, maxEdge int) ([]byte, error) {
 	d.images.Add(1)
+	d.exts.Store(ext, true)
 	if d.fail {
 		return nil, errors.New("cannot decode")
 	}
@@ -140,6 +144,7 @@ func (d *fakeDecoder) Image(data []byte, ext string, maxEdge int) ([]byte, error
 
 func (d *fakeDecoder) Video(f File, ext string, maxEdge int) ([]byte, error) {
 	d.videos.Add(1)
+	d.exts.Store(ext, true)
 	if d.fail {
 		return nil, errors.New("cannot decode")
 	}
@@ -161,8 +166,11 @@ func (d *fakeDecoder) Video(f File, ext string, maxEdge int) ([]byte, error) {
 type renamingReader struct{ Reader }
 
 func (r renamingReader) rewrite(p string) string {
-	if p == "shot.dng" {
+	switch p {
+	case "shot.dng", "IMG_001.insp":
 		return "photo.png"
+	case "VID_001.insv", "LRV_001.lrv":
+		return "clip.mp4"
 	}
 	return p
 }
@@ -207,6 +215,36 @@ func TestHostDecoderTiers(t *testing.T) {
 	defer failing.Close()
 	if _, err := failing.Get(ctx, "clip.mp4", 64); !errors.Is(err, ErrNoPreview) {
 		t.Errorf("failing decoder: %v, want ErrNoPreview", err)
+	}
+}
+
+// Insta360 files are MP4 and JPEG under their own extensions; the decoder is
+// told the real format, because AVFoundation refuses the file by its name.
+func TestInsta360FilesDecodeAsWhatTheyAre(t *testing.T) {
+	sess := openFixture(t)
+	dec := &fakeDecoder{}
+	svc, err := New("fixture-insta", renamingReader{SessionReader{sess}}, Options{Decoder: dec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	ctx := context.Background()
+
+	for _, name := range []string{"VID_001.insv", "LRV_001.lrv", "IMG_001.insp"} {
+		jpg, err := svc.Get(ctx, name, 64)
+		if err != nil {
+			t.Fatalf("Get(%s): %v", name, err)
+		}
+		decodeJPEG(t, jpg)
+	}
+	if dec.videos.Load() != 2 || dec.images.Load() != 1 {
+		t.Errorf("decoder calls: %d video, %d image, want 2 and 1", dec.videos.Load(), dec.images.Load())
+	}
+	var got []string
+	dec.exts.Range(func(k, _ any) bool { got = append(got, k.(string)); return true })
+	sort.Strings(got)
+	if strings.Join(got, ",") != "jpg,mp4" {
+		t.Errorf("decoder was given extensions %v, want jpg and mp4", got)
 	}
 }
 

@@ -103,6 +103,9 @@ func TestExtensionAndClassify(t *testing.T) {
 		{"a.cr3", "cr3", MediaImage},
 		{"clip.MP4", "mp4", MediaVideo},
 		{"clip.mkv", "mkv", MediaVideo},
+		{"VID_001.insv", "insv", MediaVideo},
+		{"LRV_001.LRV", "lrv", MediaVideo},
+		{"IMG_001.insp", "insp", MediaImage},
 		{"notes.txt", "txt", MediaOther},
 		{"noext", "", MediaOther},
 	}
@@ -123,11 +126,30 @@ func TestContentType(t *testing.T) {
 		"a.mp4":  "video/mp4",
 		"a.mov":  "video/quicktime",
 		"a.webm": "video/webm",
+		"a.insv": "video/mp4",
+		"a.lrv":  "video/mp4",
+		"a.INSP": "image/jpeg",
 		"a.zzz":  "application/octet-stream",
 	}
 	for name, want := range cases {
 		if got := ContentType(name); got != want {
 			t.Errorf("ContentType(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestDecoderExtension(t *testing.T) {
+	cases := map[string]string{
+		"VID_001.insv": "mp4",
+		"LRV_001.LRV":  "mp4",
+		"IMG_001.insp": "jpg",
+		"a.HEIC":       "heic",
+		"clip.mov":     "mov",
+		"noext":        "",
+	}
+	for name, want := range cases {
+		if got := DecoderExtension(name); got != want {
+			t.Errorf("DecoderExtension(%q) = %q, want %q", name, got, want)
 		}
 	}
 }

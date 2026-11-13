@@ -160,7 +160,7 @@ func (s *Service) Get(ctx context.Context, p string, maxEdge int) ([]byte, error
 // render produces a preview from the source, choosing the decoder by name.
 func (s *Service) render(p string, size int64, maxEdge int) ([]byte, error) {
 	name := path.Base(p)
-	ext := vault.Extension(name)
+	ext := vault.DecoderExtension(name)
 	switch {
 	case vault.IsBrowserDecodableImage(name):
 		if size > s.opts.MaxSourceBytes {
