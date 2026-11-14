@@ -159,6 +159,45 @@ enum CameraTest {
         central.setState(.poweredOn)
     }
 
+    static func status(recording: Bool = false, since: Date? = nil, battery: Int = -1, wifi: Bool = false,
+                       bluetooth: Bool = true) -> CameraStatus {
+        CameraStatus(id: "X5 3SE4WG", name: "X5 3SE4WG", bluetooth: bluetooth, wifi: wifi, recording: recording,
+                     recordingSince: since, battery: battery, freeBytes: -1, lastFile: "", error: "")
+    }
+
+    /// The camera panel's logic, without views.
+    static func runPanel(check rawCheck: Check) {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { rawCheck(name, ok, detail) }
+        print("\n--- Camera panel ---")
+        let now = Date()
+        check("unknown battery shows a dash", CameraPanelModel(camera: status()).batteryText == "—")
+        check("battery shows a percentage", CameraPanelModel(camera: status(battery: 57)).batteryText == "57%")
+        let rec = CameraPanelModel(camera: status(recording: true, since: now.addingTimeInterval(-42)))
+        check("recording shows elapsed time", rec.elapsedText(now: now) == "0:42", rec.elapsedText(now: now) ?? "nil")
+        let long = CameraPanelModel(camera: status(recording: true, since: now.addingTimeInterval(-3723)))
+        check("long recordings show hours", long.elapsedText(now: now) == "1:02:03", long.elapsedText(now: now) ?? "nil")
+        check("no elapsed time when idle", CameraPanelModel(camera: status()).elapsedText(now: now) == nil)
+        check("the shutter reads Stop while recording", rec.recordTitle == "Stop")
+        check("the shutter reads Record when idle", CameraPanelModel(camera: status()).recordTitle == "Record")
+        let off = CameraPanelModel(camera: status(bluetooth: false))
+        check("no route disables recording", !off.canRecord && off.recordHint == "Not connected", off.recordHint ?? "nil")
+        check("Bluetooth enables recording", CameraPanelModel(camera: status()).canRecord)
+        let setting = CameraSetting(key: "captureMode", label: "Mode", value: "", choices: nil, needsWiFi: true)
+        check("a Wi-Fi setting is disabled without Wi-Fi",
+              CameraPanelModel(camera: status()).settingHint(setting) == "Join the camera's Wi-Fi to change this")
+        check("a Wi-Fi setting is enabled on Wi-Fi", CameraPanelModel(camera: status(wifi: true)).settingHint(setting) == nil)
+        check("photo needs Wi-Fi", !CameraPanelModel(camera: status()).canPhoto
+              && CameraPanelModel(camera: status()).photoHint == "Join the camera's Wi-Fi to take a photo")
+        check("the preview notice", CameraPanelModel.previewNotice
+              == "Your Mac will leave the internet while it is on the camera's Wi-Fi.")
+        let joinError = SourceError(code: "wifi_not_joined", message: "insta360: join the camera's Wi-Fi")
+        check("wifi_not_joined names the network", CameraPanelModel(camera: status()).message(for: joinError)
+              == "Join the Wi-Fi network named X5 3SE4WG.OSC on your Mac")
+        let other = SourceError(code: "timeout", message: "insta360: no reply from the camera")
+        check("other errors read as the camera said", CameraPanelModel(camera: status()).message(for: other)
+              == "The camera did not answer.", CameraPanelModel(camera: status()).message(for: other))
+    }
+
     @MainActor
     static func eventually(_ condition: @MainActor () -> Bool) async -> Bool {
         for _ in 0..<200 {

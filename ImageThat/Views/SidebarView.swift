@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct SidebarView: View {
     @EnvironmentObject var appState: AppState
+    @ObservedObject private var cameras = CameraBridge.shared
     @State private var dragTargetID: UUID?
 
     public init() {}
@@ -9,6 +10,7 @@ public struct SidebarView: View {
     public var body: some View {
         List(selection: $appState.selectedSidebarItem) {
             favoritesSection
+            camerasSection
             ForEach(appState.sidebarGroups) { group in
                 Section(group.title) {
                     OutlineGroup(group.items, children: \.optionalChildren) { item in
@@ -65,6 +67,36 @@ public struct SidebarView: View {
                                 appState.removeFavorite(item)
                             }
                         }
+                }
+            }
+        }
+    }
+
+    /// Shown while a camera is in reach, or when Bluetooth needs attention.
+    @ViewBuilder
+    private var camerasSection: some View {
+        if !cameras.cameras.isEmpty || cameras.bluetoothProblem != nil {
+            Section("Cameras") {
+                ForEach(cameras.cameras) { camera in
+                    Button {
+                        appState.selectCamera(camera.id)
+                    } label: {
+                        Label(camera.name, systemImage: camera.recording ? "record.circle" : "camera")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(camera.bluetooth || camera.wifi ? 1 : 0.45)
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 6)
+                    .background(appState.selectedCameraID == camera.id ? Color.accentColor.opacity(0.2) : Color.clear)
+                    .cornerRadius(6)
+                }
+                if let problem = cameras.bluetoothProblem {
+                    Text(problem)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Glass.label)
+                        .padding(.horizontal, 6)
                 }
             }
         }

@@ -17,7 +17,9 @@ public struct ContentView: View {
             SidebarView()
         } detail: {
             Group {
-                if appState.showVaultUnlock {
+                if let cameraID = appState.selectedCameraID {
+                    CameraPanel(cameras: .shared, id: cameraID)
+                } else if appState.showVaultUnlock {
                     VaultUnlockSheet()
                 } else if appState.mediaItems.isEmpty && !appState.isLoading {
                     emptyState

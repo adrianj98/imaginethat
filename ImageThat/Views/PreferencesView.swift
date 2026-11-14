@@ -14,6 +14,10 @@ public struct PreferencesView: View {
                 .tabItem {
                     Label("Security", systemImage: "lock.shield")
                 }
+            CamerasTab()
+                .tabItem {
+                    Label("Cameras", systemImage: "camera")
+                }
         }
         .frame(width: 600, height: 500)
         .background(Glass.lightCanvas)
@@ -338,6 +342,32 @@ public struct KeyRecorderButton: View {
             onRecord(newBinding)
             isRecording = false
             return .handled
+        }
+    }
+}
+
+/// Camera control settings.
+struct CamerasTab: View {
+    @State private var bluetooth = !AppSettings.shared.bool(forKey: AppState.cameraBluetoothOffKey)
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                SettingsGroup {
+                    SettingsRow(title: "Control cameras over Bluetooth",
+                                subtitle: "Shutter and status for an Insta360 X5 nearby, without leaving your Wi-Fi.") {
+                        Toggle("Control cameras over Bluetooth", isOn: $bluetooth)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .onChange(of: bluetooth) { _, on in
+                                AppSettings.shared.set(!on, forKey: AppState.cameraBluetoothOffKey)
+                                CameraBridge.shared.setBluetooth(on)
+                            }
+                    }
+                }
+            }
+            .padding(24)
         }
     }
 }

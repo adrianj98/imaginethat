@@ -28,6 +28,8 @@ public class AppState: ObservableObject {
 
     // Sidebar state
     @Published public var selectedSidebarItem: SidebarItem?
+    /// The camera whose panel is showing, if any. A folder selection clears it.
+    @Published public var selectedCameraID: String?
     /// Left column; the viewer collapses it and the grid restores it.
     @Published public var sidebarVisibility: NavigationSplitViewVisibility = .all
 
@@ -141,6 +143,11 @@ public class AppState: ObservableObject {
     public static let cameraBluetoothOffKey = "cameraBluetoothOff"
     private var camerasStarted = false
 
+    public func selectCamera(_ id: String) {
+        selectedSidebarItem = nil
+        selectedCameraID = id
+    }
+
     private func startCameras() {
         guard !camerasStarted else { return }
         camerasStarted = true
@@ -252,6 +259,7 @@ public class AppState: ObservableObject {
 
     /// A sidebar selection changed.
     public func sidebarSelectionChanged(_ item: SidebarItem) {
+        selectedCameraID = nil
         let madeInCode = selectionMadeInCode == item.id
         selectionMadeInCode = nil
         guard !madeInCode else { return }

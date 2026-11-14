@@ -76,6 +76,14 @@ public struct CameraSetting: Decodable, Hashable, Sendable, Identifiable {
     public let choices: [String]?
     public let needsWiFi: Bool
     public var id: String { key }
+
+    public init(key: String, label: String, value: String, choices: [String]?, needsWiFi: Bool) {
+        self.key = key
+        self.label = label
+        self.value = value
+        self.choices = choices
+        self.needsWiFi = needsWiFi
+    }
 }
 
 private struct CameraEvent: Decodable {

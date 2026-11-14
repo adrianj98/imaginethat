@@ -38,6 +38,7 @@ struct IntegrationTest {
 
         // === Test 6: Camera control ===
         await CameraTest.run { check($0, $1, $2) }
+        CameraTest.runPanel { check($0, $1, $2) }
 
         // === Summary ===
         print("\n=== Results: \(passed) passed, \(failed) failed ===")
