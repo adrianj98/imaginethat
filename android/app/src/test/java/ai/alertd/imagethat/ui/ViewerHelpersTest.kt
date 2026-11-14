@@ -3,11 +3,14 @@ package ai.alertd.imagethat.ui
 import ai.alertd.imagethat.data.Item
 import ai.alertd.imagethat.data.MediaKind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.Player
 import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -74,5 +77,66 @@ class ViewerHelpersTest {
         assertEquals("JPG image", fileType(Item("/a.jpg", "a.jpg", false, 1, MediaKind.IMAGE)))
         assertEquals("MP4 video", fileType(Item("/c.mp4", "c.mp4", false, 1, MediaKind.VIDEO)))
         assertEquals("File", fileType(Item("/README", "README", false, 1, MediaKind.OTHER)))
+    }
+
+    // A 400 × 400 picture on the 800 × 600 page fits at 1.5x: 600 × 600, 100 px bars left and right.
+    private val square = IntSize(400, 400)
+
+    @Test fun selectionAtFitMapsThroughTheLetterbox() {
+        assertEquals(IntRect(0, 0, 400, 400), selectionToSource(Rect(0f, 0f, 800f, 600f), page, square, Zoom()))
+        assertEquals(IntRect(0, 0, 200, 200), selectionToSource(Rect(100f, 0f, 400f, 300f), page, square, Zoom()))
+        assertEquals(IntRect(0, 100, 100, 200), selectionToSource(Rect(20f, 150f, 250f, 300f), page, square, Zoom()))
+    }
+
+    @Test fun selectionOnTheBarsOnlyIsNothing() {
+        assertNull(selectionToSource(Rect(0f, 0f, 100f, 600f), page, square, Zoom()))
+        assertNull(selectionToSource(Rect(720f, 10f, 800f, 20f), page, square, Zoom()))
+        assertNull(selectionToSource(Rect(300f, 300f, 300f, 400f), page, square, Zoom()))
+        assertNull(selectionToSource(Rect(0f, 0f, 800f, 600f), IntSize.Zero, square, Zoom()))
+    }
+
+    @Test fun selectionFollowsZoomAndPan() {
+        // Zoomed 2x about the centre: the lower-right quarter of the page.
+        assertEquals(IntRect(200, 200, 333, 300), selectionToSource(Rect(400f, 300f, 800f, 600f), page, square, Zoom(2f)))
+        // Panned right 100 and up 50 as well.
+        assertEquals(IntRect(200, 200, 267, 267), selectionToSource(Rect(500f, 250f, 700f, 450f), page, square, Zoom(2f, Offset(100f, -50f))))
+        // A Zoom produced by a double-tap round-trips: the tapped point lands where it was.
+        val z = Zoom().toggled(Offset(100f, -60f), page)
+        // Tapped at (500, 240) on the page, which is (266.7, 160) in the picture.
+        assertEquals(IntRect(264, 157, 269, 163), selectionToSource(Rect(490f, 230f, 510f, 250f), page, square, z))
+    }
+
+    @Test fun selectionOfAWidePictureAtFullSize() {
+        // 4000 × 1000 shown 800 × 200 in the middle of the page (bars above and below).
+        val wide = IntSize(4000, 1000)
+        assertEquals(IntRect(0, 0, 4000, 1000), selectionToSource(Rect(0f, 0f, 800f, 600f), page, wide, Zoom()))
+        assertEquals(IntRect(2000, 500, 4000, 1000), selectionToSource(Rect(400f, 300f, 900f, 700f), page, wide, Zoom()))
+    }
+
+    /** [raw] turned clockwise by [degrees], as rows of pixel values. */
+    private fun rotate(raw: List<List<Int>>, degrees: Int): List<List<Int>> {
+        var img = raw
+        repeat(degrees / 90) { val h = img.size; img = List(img[0].size) { y -> List(h) { x -> img[h - 1 - x][y] } } }
+        return img
+    }
+
+    private fun crop(img: List<List<Int>>, r: IntRect) = (r.top until r.bottom).map { y -> (r.left until r.right).map { x -> img[y][x] } }
+
+    @Test fun uprightRegionsComeFromTheRightStoredPixels() {
+        val raw = List(6) { y -> List(8) { x -> y * 8 + x } } // 8 × 6, every pixel unique
+        val region = IntRect(1, 2, 4, 5)
+        for (degrees in listOf(0, 90, 180, 270)) {
+            val upright = rotate(raw, degrees)
+            val r = uprightToRaw(region, IntSize(8, 6), degrees)
+            assertEquals("$degrees°", crop(upright, region), rotate(crop(raw, r), degrees))
+        }
+    }
+
+    @Test fun copiesStayFullSizeUpTo24Megapixels() {
+        assertEquals(1, copySampleSize(4000, 3000))
+        assertEquals(1, copySampleSize(4898, 4898))
+        assertEquals(2, copySampleSize(6000, 4001))
+        assertEquals(2, copySampleSize(8000, 6000))
+        assertEquals(4, copySampleSize(16000, 12000))
     }
 }

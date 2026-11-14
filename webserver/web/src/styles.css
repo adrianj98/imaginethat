@@ -990,6 +990,52 @@ input {
   margin: 0;
 }
 
+.viewer-stage.selecting {
+  cursor: crosshair;
+}
+
+/* The region to copy: a frame, with the rest of the stage dimmed by its shadow. */
+.selection {
+  position: absolute;
+  z-index: 1;
+  border: 1px solid #fff;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.4),
+    0 0 0 100vmax rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+.selection-size {
+  position: absolute;
+  top: 100%;
+  right: -1px;
+  margin-top: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.viewer-notice {
+  position: absolute;
+  top: 84px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  gap: 6px;
+  height: 32px;
+  font-size: 12px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.viewer-notice.error {
+  color: var(--danger);
+}
+
 .nav {
   position: absolute;
   top: 50%;

@@ -12,6 +12,9 @@ struct IntegrationTest {
             ViewerUITest.run(folder: CommandLine.arguments[2], output: CommandLine.arguments[3])
             exit(0)
         }
+        if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "copy-ui" {
+            CopyUITest.run(folder: CommandLine.arguments[2], output: CommandLine.arguments[3])
+        }
 
         var passed = 0
         var failed = 0
@@ -223,6 +226,9 @@ struct IntegrationTest {
 
         // === Test 7: Viewer zoom and pan ===
         ViewerZoomTest.run { check($0, $1, $2) }
+
+        // === Test 8: Copy to the clipboard ===
+        await CopyTest.run { check($0, $1, $2) }
 
         // === Summary ===
         print("\n=== Results: \(passed) passed, \(failed) failed ===")

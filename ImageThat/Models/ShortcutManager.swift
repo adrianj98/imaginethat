@@ -10,6 +10,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable {
     case goUp
     case toggleFullScreen
     case zoomToFit
+    case selectToCopy
 
     public var id: String { rawValue }
 
@@ -23,6 +24,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable {
         case .goUp:             return "Go Up Directory"
         case .toggleFullScreen: return "Full Screen"
         case .zoomToFit:        return "Zoom to Fit"
+        case .selectToCopy:     return "Select Part to Copy"
         }
     }
 
@@ -104,6 +106,7 @@ public class ShortcutManager: ObservableObject {
         case .goUp:             return KeyBinding(keyName: "upArrow", modifiers: Int(EventModifiers.command.rawValue))
         case .toggleFullScreen: return KeyBinding(keyName: "f")
         case .zoomToFit:        return KeyBinding(keyName: "0")
+        case .selectToCopy:     return KeyBinding(keyName: "s")
         }
     }
 

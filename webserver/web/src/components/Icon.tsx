@@ -28,6 +28,8 @@ const paths = {
   doc: 'M6 3h8l4 4v14H6zM14 3v4h4',
   check: 'M5 12l5 5 9-10',
   warning: 'M12 4l9 16H3zM12 10v4M12 17v.01',
+  copy: 'M9 9h11v11H9zM15 9V4H4v11h5',
+  crop: 'M7 3v14h14M3 7h14v14',
 }
 
 export type IconName = keyof typeof paths

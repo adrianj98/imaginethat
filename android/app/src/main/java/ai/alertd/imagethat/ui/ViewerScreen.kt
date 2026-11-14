@@ -1,5 +1,6 @@
 package ai.alertd.imagethat.ui
 
+import ai.alertd.imagethat.ClipProvider
 import ai.alertd.imagethat.R
 import ai.alertd.imagethat.data.Item
 import ai.alertd.imagethat.data.LocalSource
@@ -22,11 +23,16 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect as AndroidRect
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.Build
+import android.view.TextureView
 import android.view.LayoutInflater
 import android.view.View
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -60,12 +66,16 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -82,6 +92,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -110,6 +121,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 
 /** Images above this many bytes are not previewed: they are read whole into memory to be decoded. */
@@ -147,6 +159,62 @@ internal data class Zoom(val scale: Float = 1f, val offset: Offset = Offset.Zero
     }
 }
 
+/**
+ * Maps [selection], in pixels of a page of [page] size, to pixels of the full-size picture
+ * ([source] size) shown fitted and centred on that page (letterboxed) and then zoomed by [zoom]
+ * about the page's centre. Clamped to the picture; null when it covers no whole pixel of it.
+ */
+internal fun selectionToSource(selection: Rect, page: IntSize, source: IntSize, zoom: Zoom): IntRect? {
+    if (page.width <= 0 || page.height <= 0 || source.width <= 0 || source.height <= 0) return null
+    val fit = minOf(page.width.toFloat() / source.width, page.height.toFloat() / source.height)
+    val left = (page.width - source.width * fit) / 2f
+    val top = (page.height - source.height * fit) / 2f
+    val centre = Offset(page.width / 2f, page.height / 2f)
+    fun toSource(p: Offset): Offset {
+        val unzoomed = centre + (p - centre - zoom.offset) / zoom.scale
+        return Offset((unzoomed.x - left) / fit, (unzoomed.y - top) / fit)
+    }
+    val a = toSource(selection.topLeft)
+    val b = toSource(selection.bottomRight)
+    val l = Math.round(minOf(a.x, b.x)).coerceIn(0, source.width)
+    val r = Math.round(maxOf(a.x, b.x)).coerceIn(0, source.width)
+    val t = Math.round(minOf(a.y, b.y)).coerceIn(0, source.height)
+    val btm = Math.round(maxOf(a.y, b.y)).coerceIn(0, source.height)
+    return if (r > l && btm > t) IntRect(l, t, r, btm) else null
+}
+
+/**
+ * The rectangle of the stored (un-rotated) image of [raw] size that becomes [upright] once
+ * turned clockwise by [degrees] (0, 90, 180 or 270), as the EXIF orientation asks.
+ */
+internal fun uprightToRaw(upright: IntRect, raw: IntSize, degrees: Int): IntRect = when (degrees) {
+    90 -> IntRect(upright.top, raw.height - upright.right, upright.bottom, raw.height - upright.left)
+    180 -> IntRect(raw.width - upright.right, raw.height - upright.bottom, raw.width - upright.left, raw.height - upright.top)
+    270 -> IntRect(raw.width - upright.bottom, upright.left, raw.width - upright.top, upright.right)
+    else -> upright
+}
+
+/** Copies are decoded at full size up to this many pixels, then halved until they fit (memory). */
+private const val MAX_COPY_PIXELS = 24_000_000L
+
+/** Smallest power-of-two inSampleSize that brings [width] × [height] to at most [MAX_COPY_PIXELS]. */
+internal fun copySampleSize(width: Int, height: Int): Int {
+    var sample = 1
+    while ((width / sample).toLong() * (height / sample) > MAX_COPY_PIXELS) sample *= 2
+    return sample
+}
+
+/**
+ * What a page offers to Copy: the full-size [source] size of its picture, the zoom it is shown
+ * at, and [capture], which returns the full-size pixels of a region of it (or all of it).
+ */
+private class CopyTarget(
+    val source: IntSize,
+    val zoom: () -> Zoom,
+    val pause: () -> Unit = {},
+    val capture: suspend (region: IntRect?) -> Bitmap,
+)
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -171,9 +239,11 @@ class ViewerActions(
 
 /**
  * Full-screen pager over [items] (the folder's media). Images are decoded in memory and
- * pinch-zoomable; videos stream through Media3. Nothing is exported, shared or cached.
+ * pinch-zoomable; videos stream through Media3. Nothing is exported, shared or cached; Copy puts
+ * the picture (or a selected region of it, or a video's current frame) on the clipboard, served
+ * from memory by [ClipProvider].
  * Tapping an image hides the top bar and the bottom panel. Fullscreen hides those and the system
- * bars; Back, or a tap on an image, leaves it.
+ * bars; Back, or a tap on an image, leaves it. Select mode draws a region to copy; Back leaves it.
  */
 @Composable
 fun ViewerScreen(
@@ -186,7 +256,19 @@ fun ViewerScreen(
     actions: ViewerActions? = null,
 ) {
     var fullscreen by remember { mutableStateOf(false) }
-    BackHandler { if (fullscreen) fullscreen = false else onClose() }
+    var selecting by remember { mutableStateOf(false) }
+    var selection by remember { mutableStateOf<Rect?>(null) }
+    fun leaveSelect() {
+        selecting = false
+        selection = null
+    }
+    BackHandler {
+        when {
+            selecting -> leaveSelect()
+            fullscreen -> fullscreen = false
+            else -> onClose()
+        }
+    }
     val view = LocalView.current
     DisposableEffect(fullscreen) {
         val window = view.context.findActivity()?.window
@@ -200,67 +282,209 @@ fun ViewerScreen(
     }
     val pager = rememberPagerState(initialPage = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))) { items.size }
     var chromeWanted by remember { mutableStateOf(true) }
-    val chrome = chromeWanted && !fullscreen
+    val chrome = (chromeWanted && !fullscreen) || selecting
     // Whether the video player's own control bar is showing; in fullscreen the exit button rides with it.
     var playerControls by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf<Item?>(null) }
     var menu by remember { mutableStateOf(false) }
     // Full-size pixel dimensions, learned when a page decodes its image or the player reports the video size.
     val dims = remember { mutableStateMapOf<String, IntSize>() }
+    // What each page shown can copy, once its picture is ready.
+    val targets = remember { mutableStateMapOf<String, CopyTarget>() }
+    var pageSize by remember { mutableStateOf(IntSize.Zero) }
+    var copying by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
     val cur = items.getOrNull(pager.currentPage)
+    val target = cur?.let { targets[it.path] }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // A selection belongs to one page's picture.
+    LaunchedEffect(cur?.path, target == null) { leaveSelect() }
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(2_000)
+            notice = null
+        }
+    }
+
+    fun copy() {
+        val t = target ?: return
+        val item = cur ?: return
+        val region = selection?.let { sel ->
+            selectionToSource(sel, pageSize, t.source, t.zoom()) ?: run {
+                notice = "The selection is outside the picture"
+                return
+            }
+        }
+        copying = true
+        scope.launch {
+            try {
+                val bitmap = t.capture(region)
+                val png = withContext(Dispatchers.Default) {
+                    try {
+                        ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+                ClipProvider.copy(context, item.name, png)
+                leaveSelect()
+                // Android 13 and later confirm a copy themselves.
+                if (Build.VERSION.SDK_INT < 33) notice = "Copied"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SourceError.Locked) {
+                session.reportLocked(sourceId)
+                notice = "The vault is locked."
+            } catch (e: Exception) {
+                notice = "Could not copy"
+            } catch (e: OutOfMemoryError) {
+                notice = "Too large to copy"
+            } finally {
+                copying = false
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(Color.Black).testTag("viewer")) {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 0, key = { items[it].path }) { page ->
+        Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { pageSize = it }) {
+            HorizontalPager(
+                pager, Modifier.fillMaxSize(), beyondViewportPageCount = 0, key = { items[it].path },
+                userScrollEnabled = !selecting,
+            ) { page ->
                 val item = items[page]
+                val onCopyTarget: (CopyTarget?) -> Unit = { if (it != null) targets[item.path] = it else targets.remove(item.path) }
                 when (item.media) {
-                    MediaKind.IMAGE -> ImagePage(session, sourceId, source, item, onSize = { dims[item.path] = it }, onTap = { if (fullscreen) fullscreen = false else chromeWanted = !chromeWanted })
+                    MediaKind.IMAGE -> ImagePage(
+                        session, sourceId, source, item, onSize = { dims[item.path] = it }, onCopyTarget = onCopyTarget,
+                        onTap = { if (fullscreen) fullscreen = false else chromeWanted = !chromeWanted },
+                    )
                     MediaKind.VIDEO -> if (pager.settledPage == page) {
-                        VideoPage(session, sourceId, source, item, onSize = { dims[item.path] = it }, onControls = { playerControls = it })
+                        VideoPage(session, sourceId, source, item, onSize = { dims[item.path] = it }, onControls = { playerControls = it }, onCopyTarget = onCopyTarget)
                     } else Box(Modifier.fillMaxSize())
                     MediaKind.OTHER -> UnsupportedPage(item)
                 }
             }
+            // Above the page, so a drag draws the selection instead of panning or swiping.
+            if (selecting) SelectionOverlay(selection, { selection = it }, Modifier.matchParentSize().testTag("viewer-select-area"))
             if (chrome) {
                 Row(
                     Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RoundIconButton(AppIcons.Back, "Close", onClose, Modifier.testTag("viewer-close"), background = Palette.Scrim)
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(cur?.name.orEmpty(), color = Palette.Text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${pager.currentPage + 1} of ${items.size}", color = Palette.TextSecondary, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal))
+                    if (selecting) {
+                        RoundIconButton(AppIcons.Close, "Cancel selection", { leaveSelect() }, Modifier.testTag("viewer-select-cancel"), background = Palette.Scrim)
+                    } else {
+                        RoundIconButton(AppIcons.Back, "Close", onClose, Modifier.testTag("viewer-close"), background = Palette.Scrim)
                     }
-                    RoundIconButton(AppIcons.Fullscreen, "Full screen", { fullscreen = true }, Modifier.padding(end = 8.dp).testTag("viewer-fullscreen"), background = Palette.Scrim)
-                    Box {
-                        RoundIconButton(AppIcons.More, "More options", { menu = true }, Modifier.testTag("viewer-more"), background = Palette.Scrim)
-                        DropdownMenu(
-                            expanded = menu,
-                            onDismissRequest = { menu = false },
-                            containerColor = Palette.Surface,
-                            properties = PopupProperties(focusable = true, securePolicy = SecureFlagPolicy.SecureOn),
-                        ) {
-                            DropdownMenuItem(text = { Text("Info") }, onClick = { menu = false; info = cur })
-                            DropdownMenuItem(text = { Text("Hide controls") }, onClick = { menu = false; chromeWanted = false })
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (selecting) {
+                            Text(
+                                if (selection == null) "Drag to select an area" else "Copy the selected area",
+                                color = Palette.Text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            Text(cur?.name.orEmpty(), color = Palette.Text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${pager.currentPage + 1} of ${items.size}", color = Palette.TextSecondary, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal))
+                        }
+                    }
+                    if (target != null) {
+                        if (!selecting) {
+                            RoundIconButton(
+                                AppIcons.Select, "Select an area",
+                                {
+                                    target.pause()
+                                    selecting = true
+                                },
+                                Modifier.padding(end = 8.dp).testTag("viewer-select"), background = Palette.Scrim,
+                            )
+                        }
+                        RoundIconButton(
+                            AppIcons.Copy, if (selection != null) "Copy selection" else "Copy",
+                            { if (!copying) copy() },
+                            Modifier.padding(end = if (selecting) 0.dp else 8.dp).testTag("viewer-copy")
+                                .semantics { if (copying) stateDescription = "Copying" },
+                            background = Palette.Scrim,
+                        )
+                    }
+                    if (!selecting) {
+                        RoundIconButton(AppIcons.Fullscreen, "Full screen", { fullscreen = true }, Modifier.padding(end = 8.dp).testTag("viewer-fullscreen"), background = Palette.Scrim)
+                        Box {
+                            RoundIconButton(AppIcons.More, "More options", { menu = true }, Modifier.testTag("viewer-more"), background = Palette.Scrim)
+                            DropdownMenu(
+                                expanded = menu,
+                                onDismissRequest = { menu = false },
+                                containerColor = Palette.Surface,
+                                properties = PopupProperties(focusable = true, securePolicy = SecureFlagPolicy.SecureOn),
+                            ) {
+                                DropdownMenuItem(text = { Text("Info") }, onClick = { menu = false; info = cur })
+                                DropdownMenuItem(text = { Text("Hide controls") }, onClick = { menu = false; chromeWanted = false })
+                            }
                         }
                     }
                 }
             }
             // A fullscreen video has no tap of its own to leave with, so the way out shows with its controls.
-            if (fullscreen && cur?.media == MediaKind.VIDEO && playerControls) {
+            if (fullscreen && !selecting && cur?.media == MediaKind.VIDEO && playerControls) {
                 RoundIconButton(
                     AppIcons.FullscreenExit, "Exit full screen", { fullscreen = false },
                     Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(16.dp).testTag("viewer-fullscreen-exit"),
                     background = Palette.Scrim,
                 )
             }
+            notice?.let {
+                Text(
+                    it, color = Palette.Text, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp).clip(RoundedCornerShape(20.dp))
+                        .background(Palette.Surface).padding(horizontal = 16.dp, vertical = 10.dp).testTag("viewer-notice"),
+                )
+            }
         }
-        if (chrome && cur != null) {
+        if (chrome && !selecting && cur != null) {
             ViewerPanel(cur, dims[cur.path], actions, onInfo = { info = cur }, keep = (source as? LocalSource)?.takeIf { it.cachesFiles })
         }
     }
 
     info?.let { item -> InfoDialog(item, dims[item.path], onDismiss = { info = null }) }
+}
+
+/**
+ * Select mode's layer over the page: a drag draws [selection] (a new drag draws it again), the
+ * rest of the page is dimmed and the selection outlined. A tap clears it.
+ */
+@Composable
+private fun SelectionOverlay(selection: Rect?, onSelection: (Rect?) -> Unit, modifier: Modifier) {
+    val set by rememberUpdatedState(onSelection)
+    val dim = Color.Black.copy(alpha = 0.55f)
+    Canvas(
+        modifier
+            .semantics { stateDescription = selection?.let { "Selected ${it.width.toInt()} × ${it.height.toInt()}" } ?: "Nothing selected" }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    fun clamp(p: Offset) = Offset(p.x.coerceIn(0f, size.width.toFloat()), p.y.coerceIn(0f, size.height.toFloat()))
+                    val start = clamp(down.position)
+                    var end = start
+                    do {
+                        val ev = awaitPointerEvent()
+                        ev.changes.firstOrNull()?.let { end = clamp(it.position) }
+                        ev.changes.forEach { it.consume() }
+                        val r = Rect(minOf(start.x, end.x), minOf(start.y, end.y), maxOf(start.x, end.x), maxOf(start.y, end.y))
+                        if (r.width > viewConfiguration.touchSlop || r.height > viewConfiguration.touchSlop) set(r)
+                    } while (ev.changes.any { it.pressed })
+                    if ((end - start).getDistance() <= viewConfiguration.touchSlop) set(null)
+                }
+            },
+    ) {
+        val r = selection ?: return@Canvas
+        drawRect(dim, Offset.Zero, Size(size.width, r.top))
+        drawRect(dim, Offset(0f, r.bottom), Size(size.width, size.height - r.bottom))
+        drawRect(dim, Offset(0f, r.top), Size(r.left, r.height))
+        drawRect(dim, Offset(r.right, r.top), Size(size.width - r.right, r.height))
+        drawRect(Color.White, r.topLeft, r.size, style = Stroke(2.dp.toPx()))
+    }
 }
 
 @Composable
@@ -421,8 +645,12 @@ private sealed interface ImageLoad {
 }
 
 @Composable
-private fun ImagePage(session: Session, sourceId: String, source: VaultSource, item: Item, onSize: (IntSize) -> Unit, onTap: () -> Unit) {
+private fun ImagePage(
+    session: Session, sourceId: String, source: VaultSource, item: Item,
+    onSize: (IntSize) -> Unit, onCopyTarget: (CopyTarget?) -> Unit, onTap: () -> Unit,
+) {
     var load by remember(item.path) { mutableStateOf<ImageLoad>(ImageLoad.Loading) }
+    var zoom by remember(item.path) { mutableStateOf(Zoom()) }
     LaunchedEffect(item.path) {
         load = try {
             loadBitmap(source, item).also { onSize(it.fullSize) }
@@ -447,13 +675,20 @@ private fun ImagePage(session: Session, sourceId: String, source: VaultSource, i
                 Text(l.message, color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.testTag("viewer-error"))
             }
         }
-        is ImageLoad.Ready -> ZoomableImage(l.bitmap, item.name, onTap)
+        is ImageLoad.Ready -> {
+            ZoomableImage(l.bitmap, item.name, zoom, { zoom = it }, onTap)
+            // Copies decode the file again at full size: the bitmap shown may be downsampled.
+            DisposableEffect(l) {
+                onCopyTarget(CopyTarget(l.fullSize, zoom = { zoom }, capture = { region -> copyImage(source, item, l.fullSize, region) }))
+                onDispose { onCopyTarget(null) }
+            }
+        }
     }
 }
 
 @Composable
-private fun ZoomableImage(bitmap: Bitmap, description: String, onTap: () -> Unit) {
-    var zoom by remember(bitmap) { mutableStateOf(Zoom()) }
+private fun ZoomableImage(bitmap: Bitmap, description: String, zoom: Zoom, onZoom: (Zoom) -> Unit, onTap: () -> Unit) {
+    val zoomNow by rememberUpdatedState(zoom)
     var size by remember { mutableStateOf(IntSize.Zero) }
 
     Image(
@@ -469,7 +704,7 @@ private fun ZoomableImage(bitmap: Bitmap, description: String, onTap: () -> Unit
                 detectTapGestures(
                     onTap = { onTap() },
                     onDoubleTap = { tap ->
-                        zoom = zoom.toggled(tap - Offset(size.width / 2f, size.height / 2f), size)
+                        onZoom(zoomNow.toggled(tap - Offset(size.width / 2f, size.height / 2f), size))
                     },
                 )
             }
@@ -479,8 +714,8 @@ private fun ZoomableImage(bitmap: Bitmap, description: String, onTap: () -> Unit
                     awaitFirstDown(requireUnconsumed = false)
                     do {
                         val ev = awaitPointerEvent(PointerEventPass.Main)
-                        if (ev.changes.size > 1 || zoom.isZoomed) {
-                            zoom = zoom.transformed(ev.calculateZoom(), ev.calculatePan(), size)
+                        if (ev.changes.size > 1 || zoomNow.isZoomed) {
+                            onZoom(zoomNow.transformed(ev.calculateZoom(), ev.calculatePan(), size))
                             ev.changes.forEach { if (it.positionChanged()) it.consume() }
                         }
                     } while (ev.changes.any { it.pressed })
@@ -504,6 +739,25 @@ internal fun pauseOnStop(player: Player, event: Lifecycle.Event) {
 
 /** Reads the whole (bounded) file into memory and decodes a downsampled, upright bitmap, with the upright full size. */
 private suspend fun loadBitmap(source: VaultSource, item: Item): ImageLoad.Ready = withContext(Dispatchers.IO) {
+    val bytes = readImage(source, item)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0) throw IOException("Not an image this device can display")
+    val sample = decodeSampleSize(bounds.outWidth, bounds.outHeight)
+    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        ?: throw IOException("Not an image this device can display")
+    val degrees = exifDegrees(bytes).toFloat()
+    val fullSize = if (degrees == 90f || degrees == 270f) IntSize(bounds.outHeight, bounds.outWidth) else IntSize(bounds.outWidth, bounds.outHeight)
+    val upright = if (degrees == 0f) decoded else {
+        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, Matrix().apply { postRotate(degrees) }, true)
+        if (rotated !== decoded) decoded.recycle()
+        rotated
+    }
+    ImageLoad.Ready(upright, fullSize)
+}
+
+/** Reads the whole (bounded) image file into memory. */
+private suspend fun readImage(source: VaultSource, item: Item): ByteArray {
     val total = if (item.size > 0) item.size else source.size(item.path)
     if (total > MAX_IMAGE_BYTES) throw IOException("Too large to preview (${formatSize(total)})")
     val bytes = ByteArray(total.toInt())
@@ -516,35 +770,83 @@ private suspend fun loadBitmap(source: VaultSource, item: Item): ImageLoad.Ready
         }
         if (n < bytes.size) throw IOException("The file ended early")
     }
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0) throw IOException("Not an image this device can display")
-    val sample = decodeSampleSize(bounds.outWidth, bounds.outHeight)
-    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-        ?: throw IOException("Not an image this device can display")
-    val degrees = runCatching {
-        when (android.media.ExifInterface(ByteArrayInputStream(bytes))
-            .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
-            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> 0f
+    return bytes
+}
+
+/** Clockwise turn (0, 90, 180, 270) the EXIF orientation asks for; mirrored orientations are not handled. */
+private fun exifDegrees(bytes: ByteArray): Int = runCatching {
+    when (android.media.ExifInterface(ByteArrayInputStream(bytes))
+        .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90
+        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180
+        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270
+        else -> 0
+    }
+}.getOrDefault(0)
+
+/**
+ * Decodes [region] of the upright picture ([upright] is its full size), or all of it, from the
+ * file again at full resolution (halved while over [MAX_COPY_PIXELS]), upright. In memory only.
+ */
+private suspend fun copyImage(source: VaultSource, item: Item, upright: IntSize, region: IntRect?): Bitmap = withContext(Dispatchers.IO) {
+    val bytes = readImage(source, item)
+    val degrees = exifDegrees(bytes)
+    val want = region ?: IntRect(0, 0, upright.width, upright.height)
+    val sample = copySampleSize(want.width, want.height)
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val decoder = try {
+        @Suppress("DEPRECATION")
+        BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+    } catch (e: IOException) {
+        null // A format the region decoder does not read (GIF, BMP): decode it whole and crop.
+    }
+    val raw = if (decoder != null) {
+        try {
+            val r = uprightToRaw(want, IntSize(decoder.width, decoder.height), degrees)
+            decoder.decodeRegion(AndroidRect(r.left, r.top, r.right, r.bottom), opts)
+        } finally {
+            decoder.recycle()
         }
-    }.getOrDefault(0f)
-    val fullSize = if (degrees == 90f || degrees == 270f) IntSize(bounds.outHeight, bounds.outWidth) else IntSize(bounds.outWidth, bounds.outHeight)
-    val upright = if (degrees == 0f) decoded else {
-        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, Matrix().apply { postRotate(degrees) }, true)
-        if (rotated !== decoded) decoded.recycle()
+    } else {
+        val whole = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: throw IOException("Not an image this device can display")
+        val r = uprightToRaw(want, IntSize(whole.width * sample, whole.height * sample), degrees)
+        val l = (r.left / sample).coerceIn(0, whole.width - 1)
+        val t = (r.top / sample).coerceIn(0, whole.height - 1)
+        val cropped = Bitmap.createBitmap(whole, l, t, (r.width / sample).coerceIn(1, whole.width - l), (r.height / sample).coerceIn(1, whole.height - t))
+        if (cropped !== whole) whole.recycle()
+        cropped
+    } ?: throw IOException("Could not decode the image")
+    if (degrees == 0) raw else {
+        val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(degrees.toFloat()) }, true)
+        if (rotated !== raw) raw.recycle()
         rotated
     }
-    ImageLoad.Ready(upright, fullSize)
+}
+
+/** The video's current frame from the player's TextureView, at the video's own size, cropped to [region]. */
+private suspend fun copyFrame(texture: TextureView, video: IntSize, region: IntRect?): Bitmap {
+    val frame = withContext(Dispatchers.Main) { texture.getBitmap(video.width, video.height) } ?: throw IOException("No frame to copy")
+    if (region == null) return frame
+    return withContext(Dispatchers.Default) {
+        val l = region.left.coerceIn(0, frame.width - 1)
+        val t = region.top.coerceIn(0, frame.height - 1)
+        val cropped = Bitmap.createBitmap(frame, l, t, region.width.coerceIn(1, frame.width - l), region.height.coerceIn(1, frame.height - t))
+        if (cropped !== frame) frame.recycle()
+        cropped
+    }
 }
 
 @Composable
-private fun VideoPage(session: Session, sourceId: String, source: VaultSource, item: Item, onSize: (IntSize) -> Unit, onControls: (Boolean) -> Unit) {
+private fun VideoPage(
+    session: Session, sourceId: String, source: VaultSource, item: Item,
+    onSize: (IntSize) -> Unit, onControls: (Boolean) -> Unit, onCopyTarget: (CopyTarget?) -> Unit,
+) {
     val context = LocalContext.current
     var error by remember(item.path) { mutableStateOf<String?>(null) }
     var playing by remember(item.path) { mutableStateOf(false) }
+    var videoSize by remember(item.path) { mutableStateOf<IntSize?>(null) }
+    var frameShown by remember(item.path) { mutableStateOf(false) }
+    var texture by remember(item.path) { mutableStateOf<TextureView?>(null) }
 
     val player = remember(item.path) {
         // No CacheDataSource anywhere: decrypted bytes only ever live in player memory.
@@ -565,9 +867,12 @@ private fun VideoPage(session: Session, sourceId: String, source: VaultSource, i
     DisposableEffect(player) {
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0) onSize(IntSize(videoSize.width, videoSize.height))
+            override fun onVideoSizeChanged(size: VideoSize) {
+                if (size.width > 0 && size.height > 0) {
+                    IntSize(size.width, size.height).let { onSize(it); videoSize = it }
+                }
             }
+            override fun onRenderedFirstFrame() { frameShown = true }
             override fun onPlayerError(e: PlaybackException) {
                 val http = e.cause as? HttpDataSource.InvalidResponseCodeException
                 if (http?.responseCode == 401) {
@@ -601,6 +906,16 @@ private fun VideoPage(session: Session, sourceId: String, source: VaultSource, i
     var zoom by remember(item.path) { mutableStateOf(Zoom()) }
     var controlsShown by remember(item.path) { mutableStateOf(false) }
     DisposableEffect(item.path) { onDispose { onControls(false) } }
+    // Copy grabs the frame on screen once there is one: the TextureView holds it at the video's size.
+    val tv = texture
+    val vs = videoSize
+    val copyable = tv != null && vs != null && frameShown && error == null
+    DisposableEffect(copyable, tv, vs) {
+        if (copyable) {
+            onCopyTarget(CopyTarget(vs!!, zoom = { zoom }, pause = { player.pause() }, capture = { region -> copyFrame(tv!!, vs, region) }))
+        }
+        onDispose { if (copyable) onCopyTarget(null) }
+    }
 
     Box(
         Modifier.fillMaxSize().testTag("viewer-video")
@@ -646,6 +961,7 @@ private fun VideoPage(session: Session, sourceId: String, source: VaultSource, i
             factory = { ctx ->
                 (LayoutInflater.from(ctx).inflate(R.layout.vault_player, null) as PlayerView).also {
                     it.player = player
+                    texture = it.videoSurfaceView as? TextureView
                     it.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
                         controlsShown = visibility == View.VISIBLE
                         onControls(controlsShown)

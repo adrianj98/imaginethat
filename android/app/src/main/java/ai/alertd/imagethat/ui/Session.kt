@@ -1,5 +1,6 @@
 package ai.alertd.imagethat.ui
 
+import ai.alertd.imagethat.ClipProvider
 import ai.alertd.imagethat.data.VaultSource
 import ai.alertd.imagethat.keys.AppUnlock
 import ai.alertd.imagethat.keys.KeyVault
@@ -352,6 +353,8 @@ class Session(
         }
         closing.forEach(::logoutAndClose)
         clearImageCache()
+        // A copied image is decrypted content too; a paste after locking finds nothing.
+        ClipProvider.clear()
         _events.tryEmit(SessionEvent.AllLocked)
     }
 

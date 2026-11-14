@@ -33,8 +33,15 @@ class ManifestHardeningTest {
     }
 
     @Test
-    fun noContentProviders() {
-        assertEquals(0, manifest.getElementsByTagName("provider").length)
+    fun onlyTheUnexportedClipProvider() {
+        val nodes = manifest.getElementsByTagName("provider")
+        assertEquals(1, nodes.length)
+        val clip = nodes.item(0) as Element
+        assertEquals("ai.alertd.imagethat.ClipProvider", clip.getAttributeNS(androidNs, "name"))
+        assertEquals("false", clip.getAttributeNS(androidNs, "exported"))
+        assertEquals("true", clip.getAttributeNS(androidNs, "grantUriPermissions"))
+        // Reachable only through a grant: no permission attributes that would open it wider.
+        assertTrue(!clip.hasAttributeNS(androidNs, "readPermission") && !clip.hasAttributeNS(androidNs, "permission"))
     }
 
     @Test

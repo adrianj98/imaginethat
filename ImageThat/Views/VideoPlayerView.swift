@@ -8,6 +8,8 @@ public struct VideoPlayerView: View {
     /// Zoom of the picture only; the transport bar is not scaled.
     public var zoomScale: CGFloat
     public var zoomOffset: CGSize
+    /// Told about the player so the viewer can copy the frame on screen.
+    public var frameGrabber: VideoFrameGrabber?
     @State private var player: AVPlayer?
     @State private var showControls = true
     @State private var hideTask: Task<Void, Never>?
@@ -25,10 +27,12 @@ public struct VideoPlayerView: View {
     /// Whether the next item has been handed to `AppState.prefetch` yet.
     @State private var prefetchedNext = false
 
-    public init(item: MediaItem, zoomScale: CGFloat = 1, zoomOffset: CGSize = .zero) {
+    public init(item: MediaItem, zoomScale: CGFloat = 1, zoomOffset: CGSize = .zero,
+                frameGrabber: VideoFrameGrabber? = nil) {
         self.item = item
         self.zoomScale = zoomScale
         self.zoomOffset = zoomOffset
+        self.frameGrabber = frameGrabber
     }
 
     public var body: some View {
@@ -83,6 +87,7 @@ public struct VideoPlayerView: View {
         }
         .onDisappear {
             player?.pause()
+            frameGrabber?.detach()
             player = nil
             hideTask?.cancel()
             cacheTask?.cancel()
@@ -115,6 +120,7 @@ public struct VideoPlayerView: View {
         do {
             let avPlayer = try AVPlayer(playerItem: source.createPlayerItem(for: item))
             setupTimeObserver(for: avPlayer)
+            frameGrabber?.attach(avPlayer)
             self.player = avPlayer
             avPlayer.play()
             watchCache(source: source)

@@ -54,6 +54,9 @@ object AppIcons {
     val Info = icon("Info", circle(12f, 12f, 9f), "M12 11v5M12 8h.01")
     val Fullscreen = icon("Fullscreen", "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5")
     val FullscreenExit = icon("FullscreenExit", "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5")
+    val Copy = icon("Copy", rect(9f, 9f, 12f, 12f, 2f), "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1")
+    /** Corner marks of a selection rectangle. */
+    val Select = icon("Select", "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4", "M10 4h4M10 20h4M4 10v4M20 10v4", width = 2f)
     val More = icon("More", fills = listOf(circle(5f, 12f, 2f), circle(12f, 12f, 2f), circle(19f, 12f, 2f)))
     val Play = icon("Play", fills = listOf("M8 5.5v13a1 1 0 0 0 1.5.85l10.5-6.5a1 1 0 0 0 0-1.7L9.5 4.65A1 1 0 0 0 8 5.5z"))
     val Eye = icon("Eye", EYE, circle(12f, 12f, 3f))

@@ -6,7 +6,17 @@ import ai.alertd.imagethat.data.MediaKind
 import ai.alertd.imagethat.data.MobileVaultApi
 import ai.alertd.imagethat.data.SourceError
 import ai.alertd.imagethat.data.VaultSource
+import android.content.ClipboardManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Offset
@@ -15,6 +25,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.pinch
+import androidx.compose.ui.test.swipe
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.test.assertIsDisplayed
@@ -29,12 +40,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 
 /** A remote-like vault held in memory. */
@@ -296,5 +310,192 @@ class BrowserFlowTest {
         rule.runOnUiThread { nav.popBackStack() }
         rule.waitUntil(20_000) { nav.currentDestination?.route == Routes.HOME }
         rule.runOnUiThread { assertTrue(!nav.popBackStack()) }
+    }
+
+    /** 64 × 48: left half red, right half blue. */
+    private fun halves(): ByteArray = ByteArrayOutputStream().also { out ->
+        val b = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 48) for (x in 0 until 64) b.setPixel(x, y, if (x < 32) Color.RED else Color.BLUE)
+        b.compress(Bitmap.CompressFormat.PNG, 100, out)
+    }.toByteArray()
+
+    private fun clipUri(): Uri? {
+        var uri: Uri? = null
+        rule.runOnUiThread {
+            val cm = rule.activity.getSystemService(ClipboardManager::class.java)
+            uri = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+        }
+        return uri
+    }
+
+    /** Waits for a new image on the clipboard (not [previous]) and decodes it through ClipProvider. */
+    private fun clippedImage(previous: Uri?): Pair<Uri, Bitmap> {
+        rule.waitUntil(20_000) { clipUri().let { it != null && it != previous } }
+        val uri = clipUri()!!
+        assertEquals("${rule.activity.packageName}.clip", uri.authority)
+        rule.runOnUiThread {
+            val cm = rule.activity.getSystemService(ClipboardManager::class.java)
+            val desc = cm.primaryClipDescription!!
+            assertTrue(desc.hasMimeType("image/png"))
+            assertTrue(desc.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
+        }
+        assertEquals("image/png", rule.activity.contentResolver.getType(uri))
+        val bitmap = rule.activity.contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it) }
+        assertNotNull("the clip decodes as an image", bitmap)
+        return uri to bitmap
+    }
+
+    private fun copiedConfirmation() {
+        // Android 13 and later show their own confirmation; earlier, the viewer does.
+        if (Build.VERSION.SDK_INT < 33) waitForTag("viewer-notice")
+    }
+
+    /**
+     * Drags out, on the select layer, the region of a [w] × [h] picture shown fitted on the page
+     * from picture x [fromX] to past its right edge, and from above it to below it.
+     */
+    private fun selectRightOf(fromX: Float, w: Int, h: Int) {
+        val page = rule.onNodeWithTag("viewer-select-area").fetchSemanticsNode().size
+        val fit = minOf(page.width.toFloat() / w, page.height.toFloat() / h)
+        val left = (page.width - w * fit) / 2f
+        val top = (page.height - h * fit) / 2f
+        rule.onNodeWithTag("viewer-select-area").performTouchInput {
+            swipe(Offset(left + fromX * fit, top - 20f), Offset(left + w * fit + 20f, top + h * fit + 20f), 400)
+        }
+    }
+
+    @Test fun copyPutsTheWholeImageAndThenASelectedRegionOnTheClipboard() {
+        mem.files["/halves.png"] = halves()
+        show("srv:v1")
+        waitForTag("item-halves.png")
+        rule.onNodeWithTag("item-halves.png").performClick()
+        waitForTag("viewer-copy")
+        val before = clipUri()
+        rule.onNodeWithTag("viewer-copy").performClick()
+        val (first, whole) = clippedImage(before)
+        copiedConfirmation()
+        assertEquals(64 to 48, whole.width to whole.height)
+        assertEquals(Color.RED, whole.getPixel(5, 5))
+        assertEquals(Color.BLUE, whole.getPixel(60, 40))
+
+        // Select mode: the right half, at the picture's own resolution.
+        rule.onNodeWithTag("viewer-select").performClick()
+        waitForTag("viewer-select-area")
+        selectRightOf(32.3f, 64, 48)
+        rule.onNodeWithTag("viewer-copy").performClick()
+        val (_, region) = clippedImage(first)
+        assertEquals(32 to 48, region.width to region.height)
+        for (y in 0 until region.height) for (x in 0 until region.width) assertEquals("($x, $y)", Color.BLUE, region.getPixel(x, y))
+        // Copying a selection leaves select mode.
+        gone("viewer-select-area")
+        rule.onNodeWithTag("viewer-close").assertIsDisplayed()
+    }
+
+    @Test fun backLeavesSelectModeBeforeItClosesTheViewer() {
+        show("srv:v1")
+        waitForTag("item-pic.png")
+        rule.onNodeWithTag("item-pic.png").performClick()
+        waitForTag("viewer-select")
+        rule.onNodeWithTag("viewer-select").performClick()
+        waitForTag("viewer-select-area")
+        gone("viewer-close")
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        gone("viewer-select-area")
+        waitForTag("viewer-close")
+        rule.onNodeWithTag("viewer").assertIsDisplayed()
+    }
+
+    @Test fun lockingDropsTheCopiedImage() {
+        show("srv:v1")
+        waitForTag("item-pic.png")
+        rule.onNodeWithTag("item-pic.png").performClick()
+        waitForTag("viewer-copy")
+        val before = clipUri()
+        rule.onNodeWithTag("viewer-copy").performClick()
+        val (uri, _) = clippedImage(before)
+        rule.runOnUiThread { fx.session.lockAll() }
+        assertTrue(runCatching { rule.activity.contentResolver.openInputStream(uri)!!.use { it.readBytes() } }.isFailure)
+    }
+
+    /**
+     * A one-second, all-green 320 × 240 H.264 MP4, encoded on the device (the repo has no video
+     * fixture). Null when the device has no encoder that takes a Surface.
+     */
+    private fun greenMp4(): ByteArray? = runCatching {
+        val w = 320
+        val h = 240
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, 400_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, 20)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        }
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val surface = codec.createInputSurface()
+        codec.start()
+        // Test fixture only: synthetic frames, not vault content.
+        val file = File.createTempFile("green", ".mp4", rule.activity.cacheDir)
+        val muxer = MediaMuxer(file.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var track = -1
+        val info = MediaCodec.BufferInfo()
+        fun drain(end: Boolean) {
+            while (true) {
+                val i = codec.dequeueOutputBuffer(info, 10_000)
+                when {
+                    i == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!end) return
+                    i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> { track = muxer.addTrack(codec.outputFormat); muxer.start() }
+                    i >= 0 -> {
+                        val buf = codec.getOutputBuffer(i)!!
+                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
+                        if (info.size > 0 && track >= 0) muxer.writeSampleData(track, buf, info)
+                        codec.releaseOutputBuffer(i, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+                    }
+                }
+            }
+        }
+        repeat(20) {
+            val c = surface.lockHardwareCanvas()
+            c.drawColor(Color.GREEN)
+            surface.unlockCanvasAndPost(c)
+            drain(false)
+            SystemClock.sleep(50) // frames are timestamped when posted
+        }
+        codec.signalEndOfInputStream()
+        drain(true)
+        codec.stop()
+        codec.release()
+        surface.release()
+        muxer.stop()
+        muxer.release()
+        file.readBytes().also { file.delete() }
+    }.getOrNull()
+
+    private fun isGreen(c: Int) = Color.green(c) > 180 && Color.red(c) < 80 && Color.blue(c) < 80
+
+    @Test fun copyPutsTheVideosCurrentFrameAndThenARegionOfItOnTheClipboard() {
+        val mp4 = greenMp4()
+        assumeTrue("no Surface-input H.264 encoder on this device", mp4 != null)
+        mem.files["/green.mp4"] = mp4!!
+        show("srv:v1")
+        waitForTag("item-green.mp4")
+        rule.onNodeWithTag("item-green.mp4").performClick()
+        // Copy appears once the player has drawn a frame.
+        waitForTag("viewer-copy")
+        val before = clipUri()
+        rule.onNodeWithTag("viewer-copy").performClick()
+        val (first, frame) = clippedImage(before)
+        copiedConfirmation()
+        assertEquals(320 to 240, frame.width to frame.height)
+        assertTrue("centre is green: ${Integer.toHexString(frame.getPixel(160, 120))}", isGreen(frame.getPixel(160, 120)))
+
+        rule.onNodeWithTag("viewer-select").performClick()
+        waitForTag("viewer-select-area")
+        selectRightOf(160.4f, 320, 240)
+        rule.onNodeWithTag("viewer-copy").performClick()
+        val (_, region) = clippedImage(first)
+        assertEquals(160 to 240, region.width to region.height)
+        assertTrue(isGreen(region.getPixel(80, 120)))
     }
 }

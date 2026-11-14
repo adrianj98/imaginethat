@@ -18,6 +18,18 @@ public struct DetailView: View {
     /// The window this viewer is in, reported by `WindowReader`.
     @State private var viewerWindow: NSWindow?
 
+    // Copy to the clipboard
+    @StateObject private var frameGrabber = VideoFrameGrabber()
+    /// Select mode: dragging marks a rectangle to copy instead of panning.
+    @State private var isSelecting = false
+    /// The rectangle, as fractions of the photo or frame.
+    @State private var selection: CGRect?
+    @State private var copyNote: String?
+    @State private var copyNoteTask: Task<Void, Never>?
+    @State private var copyKeyMonitor: Any?
+    /// Keyboard focus on the viewer: keys and Edit > Copy reach it through it.
+    @FocusState private var viewerFocused: Bool
+
     // Editing state
     @State private var isEditing = false
     @State private var pipeline = ImageEditingPipeline()
@@ -43,14 +55,27 @@ public struct DetailView: View {
             Glass.darkCanvas.ignoresSafeArea()
 
             stage
-                .padding(.top, 76)
-                .padding(.leading, 32)
-                .padding(.trailing, panelVisible ? 316 : 32)
-                .padding(.bottom, isEditing ? 44 : 16)
+                .padding(stageInsets)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .gesture(zoom.isZoomed || isEditing ? nil : swipeGesture)
+                .gesture(zoom.isZoomed || isEditing || isSelecting ? nil : swipeGesture)
 
-            if !isEditing {
+            if isSelecting { selectionOverlay.padding(stageInsets) }
+
+            if let copyNote {
+                Text(copyNote)
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
+                    .glassCapsule(dark: true)
+                    .padding(.bottom, 32)
+                    .padding(.trailing, trailingInset - 16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+
+            if !isEditing && !isSelecting {
                 // Navigation arrows (auto-hide on mouse idle, but stay
                 // visible while the mouse is hovering over either button)
                 HStack {
@@ -119,6 +144,7 @@ public struct DetailView: View {
         .environment(\.colorScheme, .dark)
         .disabled(isSaving)
         .focusable()
+        .focused($viewerFocused)
         .focusEffectDisabled()
         .onKeyPress(phases: .down) { keyPress in
             if shortcuts.matches(keyPress, action: .previousImage) {
@@ -133,13 +159,19 @@ public struct DetailView: View {
                 toggleFullScreen()
                 return .handled
             }
+            if shortcuts.matches(keyPress, action: .selectToCopy), !isEditing, mediaPixelSize != nil {
+                if isSelecting { endSelecting() } else { startSelecting() }
+                return .handled
+            }
             if shortcuts.matches(keyPress, action: .zoomToFit) {
                 zoom.reset()
                 return .handled
             }
             if shortcuts.matches(keyPress, action: .backToGrid) {
-                // Leave fullscreen first; the next press goes back to the grid.
-                if isFullScreen {
+                // Leave select mode, then fullscreen; the next press goes back to the grid.
+                if isSelecting {
+                    endSelecting()
+                } else if isFullScreen {
                     toggleFullScreen()
                 } else {
                     appState.exitDetail()
@@ -148,7 +180,9 @@ public struct DetailView: View {
             }
             return .ignored
         }
+        .onCopyCommand { copyItemProviders() }
         .onChange(of: appState.selectedIndex) { _, _ in
+            endSelecting()
             resetEditingState()
             zoom.reset()
             loadCurrentImage()
@@ -172,8 +206,13 @@ public struct DetailView: View {
         .onAppear {
             loadCurrentImage()
             scheduleArrowHide()
+            installCopyKey()
         }
-        .onDisappear { arrowHideTask?.cancel() }
+        .onDisappear {
+            arrowHideTask?.cancel()
+            if let copyKeyMonitor { NSEvent.removeMonitor(copyKeyMonitor) }
+            copyKeyMonitor = nil
+        }
     }
 
     // MARK: - Stage
@@ -186,7 +225,8 @@ public struct DetailView: View {
                 if isVideo {
                     // The video zooms inside its own view, so the transport
                     // bar stays put and stays its normal size.
-                    VideoPlayerView(item: item, zoomScale: liveScale, zoomOffset: liveOffset)
+                    VideoPlayerView(item: item, zoomScale: liveScale, zoomOffset: liveOffset,
+                                    frameGrabber: frameGrabber)
                 } else {
                     imageView
                 }
@@ -206,23 +246,17 @@ public struct DetailView: View {
                         zoom.pan(by: .zero, in: size) // re-clamp after a resize
                     }
             })
-            .gesture(
-                MagnificationGesture()
-                    .updating($magnifyDelta) { value, state, _ in state = value }
-                    .onEnded { value in
-                        zoom.zoom(by: value, in: stageSize)
-                    }
-            )
-            .gesture(zoom.isZoomed && !isCropping ? panGesture : nil)
+            .gesture(isSelecting ? nil : magnifyGesture)
+            .gesture(zoom.isZoomed && !isCropping && !isSelecting ? panGesture : nil)
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { location in
-                guard !isEditing else { return }
+                guard !isEditing, !isSelecting else { return }
                 let fromCentre = CGPoint(x: location.x - stageSize.width / 2,
                                          y: location.y - stageSize.height / 2)
                 withAnimation(.easeOut(duration: 0.2)) { zoom.toggle(at: fromCentre, in: stageSize) }
             }
             .onScrollWheel { delta in
-                guard !isCropping else { return }
+                guard !isCropping, !isSelecting else { return }
                 zoom.zoom(by: 1 - delta.scrollingDeltaY * 0.01, in: stageSize)
             }
         }
@@ -238,10 +272,136 @@ public struct DetailView: View {
         zoom.offset(adding: panDelta, scaledBy: magnifyDelta, in: stageSize)
     }
 
+    private var magnifyGesture: some Gesture {
+        MagnificationGesture()
+            .updating($magnifyDelta) { value, state, _ in state = value }
+            .onEnded { value in
+                zoom.zoom(by: value, in: stageSize)
+            }
+    }
+
     private var panGesture: some Gesture {
         DragGesture(minimumDistance: 2)
             .updating($panDelta) { value, state, _ in state = value.translation }
             .onEnded { value in zoom.pan(by: value.translation, in: stageSize) }
+    }
+
+    // MARK: - Copy
+
+    private var stageInsets: EdgeInsets {
+        EdgeInsets(top: 76, leading: 32, bottom: isEditing ? 44 : 16, trailing: panelVisible ? 316 : 32)
+    }
+
+    /// Pixel size of the photo or video frame on screen, once known.
+    private var mediaPixelSize: CGSize? {
+        guard let item = appState.selectedItem else { return nil }
+        if item.mediaType == .video {
+            return frameGrabber.displaySize == .zero ? nil : frameGrabber.displaySize
+        }
+        guard let image = currentImage, let cg = sourceCGImage else { return nil }
+        // Same rule as MediaClipboard.upright: pixels may be stored unrotated.
+        let w = CGFloat(cg.width), h = CGFloat(cg.height)
+        let matches = (w > h) == (image.size.width > image.size.height) || image.size.width == image.size.height
+        return matches ? CGSize(width: w, height: h) : CGSize(width: h, height: w)
+    }
+
+    /// Lies over the whole stage area. The stage itself can be smaller (a
+    /// photo sizes to its fitted frame) and sits centred in it.
+    @ViewBuilder
+    private var selectionOverlay: some View {
+        if let size = mediaPixelSize {
+            GeometryReader { geo in
+                let media = ViewerSelection.mediaRect(mediaSize: size, stage: stageSize,
+                                                      scale: zoom.scale, offset: zoom.offset)
+                SelectionOverlayView(selection: $selection,
+                                     mediaRect: media.offsetBy(dx: (geo.size.width - stageSize.width) / 2,
+                                                               dy: (geo.size.height - stageSize.height) / 2),
+                                     pixelSize: size)
+            }
+        }
+    }
+
+    private var selectKeyLabel: String {
+        shortcuts.bindings[.selectToCopy]?.displayString ?? "S"
+    }
+
+    private var copyHelp: String {
+        if isSelecting && selection != nil { return "Copy Selection (⌘C)" }
+        return appState.selectedItem?.mediaType == .video ? "Copy Frame (⌘C)" : "Copy Image (⌘C)"
+    }
+
+    private func startSelecting() {
+        frameGrabber.player?.pause()
+        selection = nil
+        isSelecting = true
+    }
+
+    private func endSelecting() {
+        isSelecting = false
+        selection = nil
+    }
+
+    /// The photo or video frame on screen, cut to the selection if there is one.
+    private func clipboardImage() -> CGImage? {
+        guard let item = appState.selectedItem, !isEditing else { return nil }
+        let full: CGImage?
+        if item.mediaType == .video {
+            full = frameGrabber.currentFrame()
+        } else if let image = currentImage, let cg = sourceCGImage {
+            full = MediaClipboard.upright(image, cgImage: cg)
+        } else {
+            full = nil
+        }
+        guard let full else { return nil }
+        return MediaClipboard.crop(full, to: isSelecting ? selection : nil)
+    }
+
+    private func copyToClipboard() {
+        guard let image = clipboardImage(), MediaClipboard.write(image) else {
+            showCopyNote("Couldn't copy")
+            return
+        }
+        noteCopied(image)
+    }
+
+    /// ⌘C in the viewer's window. SwiftUI's `onCopyCommand` alone stops
+    /// being offered after the first copy (seen in the copy-ui harness), so
+    /// the key is taken here; text being edited or selected keeps it.
+    private func installCopyKey() {
+        guard copyKeyMonitor == nil else { return }
+        copyKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  event.charactersIgnoringModifiers == "c",
+                  let window = viewerWindow, event.window === window,
+                  !(window.firstResponder is NSText),
+                  appState.viewMode == .detail, !isEditing, mediaPixelSize != nil else { return event }
+            copyToClipboard()
+            return nil
+        }
+    }
+
+    /// Edit > Copy chosen from the menu. Nothing to copy (e.g. while editing) leaves the
+    /// menu item off.
+    private func copyItemProviders() -> [NSItemProvider] {
+        guard let image = clipboardImage(), let provider = MediaClipboard.itemProvider(for: image) else { return [] }
+        noteCopied(image)
+        return [provider]
+    }
+
+    private func noteCopied(_ image: CGImage) {
+        let what = isSelecting && selection != nil ? "Selection"
+            : appState.selectedItem?.mediaType == .video ? "Frame" : "Image"
+        showCopyNote("\(what) copied · \(image.width) × \(image.height)")
+    }
+
+    private func showCopyNote(_ text: String) {
+        copyNoteTask?.cancel()
+        withAnimation(.easeOut(duration: 0.15)) { copyNote = text }
+        copyNoteTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.6))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.3)) { copyNote = nil }
+        }
     }
 
     // MARK: - Fullscreen
@@ -318,7 +478,26 @@ public struct DetailView: View {
             .glassCapsule(dark: true)
 
             HStack(spacing: 2) {
+                GlassIconButton(systemImage: "rectangle.dashed",
+                                help: isSelecting ? "Stop Selecting (\(selectKeyLabel))"
+                                                  : "Select Part to Copy (\(selectKeyLabel))",
+                                isOn: isSelecting, dark: true) {
+                    if isSelecting { endSelecting() } else { startSelecting() }
+                }
+                .disabled(mediaPixelSize == nil)
+                .opacity(mediaPixelSize == nil ? 0.4 : 1)
+                GlassIconButton(systemImage: "doc.on.doc", help: copyHelp, dark: true) {
+                    copyToClipboard()
+                }
+                .disabled(mediaPixelSize == nil)
+                .opacity(mediaPixelSize == nil ? 0.4 : 1)
+            }
+            .padding(.horizontal, 4)
+            .glassCapsule(dark: true)
+
+            HStack(spacing: 2) {
                 GlassIconButton(systemImage: "pencil", help: "Edit — images only", dark: true) {
+                    endSelecting()
                     zoom.reset()
                     editMode = .adjust
                     isEditing = true

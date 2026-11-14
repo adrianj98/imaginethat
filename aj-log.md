@@ -1,5 +1,35 @@
 # aj-log
 
+## 2026-11-13 — Copy to clipboard: whole image, video frame, or a selected region (Mac, web, Android)
+User asked: "should be able to copy a image or select part of an image or video and put it in the clipboard". Chosen with the user: all three apps; a Select tool button (drag a rectangle, then Copy); vault items copy too, with no warning, marked so clipboard managers skip them.
+
+### Mac
+- **ViewerSelection.swift (new):** pure math: where the media is drawn at the current zoom, drag → rectangle, rectangle → fractions of the media → whole pixels.
+- **MediaClipboard.swift (new):** cut, write PNG + TIFF with the nspasteboard.org Concealed/Transient markers (clipboard managers don't keep it), an NSItemProvider for Edit > Copy, `upright` for photos whose pixels are stored unrotated (EXIF). `VideoFrameGrabber`: an `AVPlayerItemVideoOutput` on the playing item gives the frame on screen at the video's resolution, rotated by the track's transform; falls back to `AVAssetImageGenerator` at the exact time.
+- **SelectionOverlayView.swift (new):** crosshair, drag to draw or redraw, dimmed outside, dashed frame, pixel size label; a click clears. The selection is stored as fractions of the media, so it stays on the same part of the picture.
+- **DetailView.swift:** Select and Copy buttons; S toggles select mode (new rebindable `selectToCopy` shortcut); ⌘C copies the image, the frame, or the selection; a "Copied · W × H" note. Select mode pauses the video and turns off swipe, pan, pinch, scroll and double-click zoom. Esc leaves select mode before fullscreen and the grid. Changing item or starting an edit leaves it.
+  - *Why ⌘C goes through a key monitor:* SwiftUI's `onCopyCommand` stopped being called after the first copy (seen in the harness, every arrangement I tried), so ⌘C in the viewer window is caught by a local key monitor; a focused text view keeps it. `onCopyCommand` stays for choosing Edit > Copy from the menu.
+  - *Why `@FocusState`:* without it, Esc in select mode left SwiftUI's copy target gone.
+- **VideoPlayerView.swift:** hands its player to the grabber.
+- **Tests:** `Tests/CopyTest.swift` in `make test-logic` (21 checks: mapping at fit, letterbox, zoom+pan, clamping, cutting the right pixels, EXIF upright, the clipboard on a private pasteboard, a real video frame). `Tests/CopyUITest.swift`: `IntegrationTest copy-ui <folder> <out>` drives the real viewer with keys and real ⌘C events, saving and restoring the user's clipboard.
+- **Checked:** `make test-logic` 145/0; `copy-ui` 7/7, twice (⌘C whole image 1200×800, S into select mode, Esc stays in the viewer, ⌘C after Esc, ⌘C on a playing video 320×180 frame, second Esc to the grid).
+- **Not checked (needs a person):** clicking the Select/Copy buttons and dragging a selection in the app. Synthetic clicks press no SwiftUI button in the harness (not even the old Info toggle) and synthetic drags don't reach the overlay. Cutting a selection is covered by CopyTest. Pasting into another app.
+
+### Web
+- **viewerSelect.ts (new, 11 vitest tests):** picture rect under zoom/pan and object-fit, drag → rect, stage ↔ source pixels.
+- **copyImage.ts (new):** canvas → PNG → `ClipboardItem` given the promise (keeps Safari's user gesture); clear errors for non-HTTPS, no Clipboard API, loading, refused, too large. Nothing stored.
+- **Lightbox.tsx, Icon.tsx, styles.css:** Select toggle and Copy button, Cmd/Ctrl+C, select mode pauses video and drags draw instead of panning, Esc leaves select mode first, a notice capsule. Fixed: a stray grid text selection from the opening double-click blocked Cmd+C.
+- **Checked:** typecheck, vitest 26/26, `make web-test`; in Chrome against a real server (server-decrypt), clipboard read back: full 4000×3000 image, pixel-exact region, 1280×720 frame, region of a zoomed paused video.
+- **Not checked:** Safari, Firefox, client-decrypt mode in the browser, the non-HTTPS error, touch.
+
+## 2026-11-13 — Android viewer: copy image / video frame / selected region
+- `android/.../ClipProvider.kt` (new): unexported ContentProvider (`${applicationId}.clip`, grantUriPermissions) serving the single latest copied PNG from memory through `openPipeHelper` — no FileProvider, no cache file, so decrypted pixels never touch disk. Each copy gets a new random URI (old ones fail); `ClipProvider.copy` sets a ClipData with mime `image/png` marked `EXTRA_IS_SENSITIVE` (string key below API 33). `Session.lockAll` clears it.
+- `AndroidManifest.xml`: registers the provider; the "exposes no providers" comment updated. `ManifestHardeningTest`: "no providers" became "only the unexported ClipProvider with URI grants, no permission attributes".
+- `ui/ViewerScreen.kt`: top bar Copy and Select buttons (shown once the page has a picture). Copy copies the whole image (decoded again from the file at full size via BitmapRegionDecoder, EXIF-rotated; halved while over 24 MP) or the video's current frame (TextureView `getBitmap` at the video's size). Select mode pauses video, disables pager swipes, and puts a layer over the page where a drag draws a redrawable rectangle (outside dimmed, white border); Copy then copies that region at source resolution and leaves select mode. Back leaves select mode first. A "Copied" pill only below Android 13 (13+ shows its own). Pure helpers `selectionToSource` (screen rect → source pixels through Zoom scale/offset and fit letterboxing), `uprightToRaw` (EXIF rotation), `copySampleSize`. Image zoom state hoisted to `ImagePage` so Copy can read it.
+- `components/AppIcons.kt`: `Copy`, `Select` icons.
+- Tests: `ViewerHelpersTest` +6 (mapping at fit/letterbox, bars-only, zoom+pan, double-tap round-trip, wide picture, EXIF rotations against a pixel grid, sample size). `BrowserFlowTest` +4 (whole image then right-half region, pixel-exact; video frame and region from an H.264 clip encoded on the device; Back leaves select mode first; lockAll makes the clip URI fail).
+- Verified: `make android-test` 138 tests, 0 failures; on `pixel6b` (API 35) BrowserFlowTest 20/20 and NoPlaintextOnDiskTest pass. Not verified: pasting into another app (cross-app URI grant), the API < 33 "Copied" pill on a device, rotated/non-square-pixel videos, and the feature by hand.
+
 ## 2026-10-29 — Client-decrypt mode, step 6: Android app
 - Design: a client-decrypt vault is opened by the Go engine on the phone (`mobile.OpenRemote`) and browsed as the existing `LocalSource` (video, thumbnails, locking and lockAll all already work for it); server-decrypt servers keep `RemoteSource` unchanged.
 - `remote/ApiClient.kt`: `mode()` (`/api/info`; 404 = server-decrypt), `login(accessPassword)` (same zeroed `PasswordBody` as unlock; 401 → `RemoteError.WrongAccessPassword`), `pin` exposed for the engine's own connection. `ApiModels.kt`: `ServerMode`, `InfoResponse`, `WrongAccessPassword`.

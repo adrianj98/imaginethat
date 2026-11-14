@@ -6,6 +6,8 @@ import Icon from './Icon'
 import InfoCard from './InfoCard'
 import VideoBar from './VideoBar'
 import { FIT, MAX_SCALE, panBy, toggleAt, zoomBy as scaled, type Zoom } from '../viewerZoom'
+import { pictureRect, rectBetween, toSource, toStage, type Rect } from '../viewerSelect'
+import { copyImage, naturalSize } from '../copyImage'
 
 interface Props {
   backend: Backend
@@ -26,6 +28,12 @@ function initialShowInfo(): boolean {
   } catch {
     return false
   }
+}
+
+function hasTextSelection(within: HTMLElement | null): boolean {
+  const sel = window.getSelection()
+  if (!within || !sel || sel.isCollapsed || !sel.toString().trim()) return false
+  return within.contains(sel.anchorNode) || within.contains(sel.focusNode)
 }
 
 /**
@@ -65,6 +73,16 @@ export default function Lightbox({
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null)
   const hideTimer = useRef<number | undefined>(undefined)
   const overArrow = useRef(false)
+  const imgRef = useRef<HTMLImageElement>(null)
+  // Select mode: a drag on the stage marks a region, kept in source pixels so
+  // it stays on the same part of the picture if the zoom changes.
+  const [selecting, setSelecting] = useState(false)
+  const [selection, setSelection] = useState<Rect | null>(null)
+  const marquee = useRef<{ id: number; x: number; y: number } | null>(null)
+  // Bumped when the stage resizes, so the selection is redrawn in place.
+  const [, setLayout] = useState(0)
+  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
+  const noticeTimer = useRef<number | undefined>(undefined)
 
   const step = useCallback(
     (delta: number) => {
@@ -96,7 +114,44 @@ export default function Lightbox({
   useEffect(() => {
     setZoom(FIT)
     setDimensions(null)
+    setSelecting(false)
+    setSelection(null)
   }, [index])
+
+  const showNotice = useCallback((text: string, error = false) => {
+    window.clearTimeout(noticeTimer.current)
+    setNotice({ text, error })
+    noticeTimer.current = window.setTimeout(() => setNotice(null), error ? 4000 : 1500)
+  }, [])
+
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), [])
+
+  const toggleSelecting = useCallback(() => {
+    // A still frame to choose from; the bar can still play or seek.
+    if (!selecting) videoEl?.pause()
+    setSelection(null)
+    setSelecting(!selecting)
+  }, [selecting, videoEl])
+
+  /** The photo or the video's current frame, or just the selected region of it. */
+  const copy = useCallback(() => {
+    const el = videoEl ?? imgRef.current
+    if (!el) return
+    const region = selecting ? selection : null
+    const what = region ? 'Selection' : el instanceof HTMLVideoElement ? 'Frame' : 'Image'
+    copyImage(el, region).then(
+      () => showNotice(`${what} copied`),
+      (err: unknown) => showNotice(err instanceof Error ? err.message : 'Could not copy', true),
+    )
+  }, [videoEl, selecting, selection, showNotice])
+
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!selecting || !stage || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => setLayout((n) => n + 1))
+    observer.observe(stage)
+    return () => observer.disconnect()
+  }, [selecting])
 
   const toggleFullscreen = useCallback(() => {
     if (document.fullscreenElement) void document.exitFullscreen()
@@ -155,9 +210,20 @@ export default function Lightbox({
     function onKey(e: KeyboardEvent) {
       switch (e.key) {
         case 'Escape':
-          // Leave fullscreen first; the next press closes the viewer.
-          if (document.fullscreenElement) void document.exitFullscreen()
+          // Leave select mode, then fullscreen; the next press closes the viewer.
+          if (selecting) toggleSelecting()
+          else if (document.fullscreenElement) void document.exitFullscreen()
           else onClose()
+          break
+        case 'c':
+        case 'C':
+          if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) break
+          // Text selected in the info card copies as text, as usual. A stray
+          // selection behind the viewer (the double-click that opened it
+          // selects grid text) does not count.
+          if (hasTextSelection(viewerRef.current)) break
+          e.preventDefault()
+          copy()
           break
         case 'f':
         case 'F':
@@ -185,7 +251,7 @@ export default function Lightbox({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [step, onClose, zoomBy, toggleFullscreen])
+  }, [step, onClose, zoomBy, toggleFullscreen, selecting, toggleSelecting, copy])
 
   // Warm the next image so stepping through a folder feels instant, the same
   // trick AppState.preloadImage plays in the macOS app.
@@ -231,6 +297,31 @@ export default function Lightbox({
     ? { transform: `translate(${zoomState.x}px, ${zoomState.y}px) scale(${zoom})` }
     : undefined
 
+  /** Where the picture is drawn in the stage, and its size in source pixels. */
+  function picture() {
+    const el = isImage ? imgRef.current : videoEl
+    if (!el) return null
+    const natural = naturalSize(el)
+    if (natural.width === 0 || natural.height === 0) return null
+    const box = { x: el.offsetLeft, y: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight }
+    return { rect: pictureRect(box, zoomState, natural), natural }
+  }
+
+  function stagePoint(e: React.PointerEvent) {
+    const r = stageRef.current?.getBoundingClientRect()
+    return { x: e.clientX - (r?.left ?? 0), y: e.clientY - (r?.top ?? 0) }
+  }
+
+  function drawSelection(e: React.PointerEvent) {
+    const start = marquee.current
+    const pic = picture()
+    if (!start || !pic) return
+    setSelection(toSource(rectBetween(start, stagePoint(e)), pic.rect, pic.natural))
+  }
+
+  const pic = selecting && selection ? picture() : null
+  const selectionBox = pic && selection ? toStage(selection, pic.rect, pic.natural) : null
+
   function pinchSpan() {
     const [a, b] = [...pointers.current.values()]
     return { dist: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
@@ -238,6 +329,18 @@ export default function Lightbox({
 
   function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if (e.pointerType === 'mouse' && e.button !== 0) return
+    if (selecting) {
+      // A drag marks a new region instead of panning; a second finger is ignored.
+      if (marquee.current) return
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId)
+      } catch {
+        // The pointer is already gone.
+      }
+      marquee.current = { id: e.pointerId, ...stagePoint(e) }
+      setSelection(null)
+      return
+    }
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     moved.current = false
     presses.current += 1
@@ -254,6 +357,10 @@ export default function Lightbox({
   }
 
   function onPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    if (marquee.current?.id === e.pointerId) {
+      drawSelection(e)
+      return
+    }
     const prev = pointers.current.get(e.pointerId)
     if (!prev) return
     if (pointers.current.size >= 2) {
@@ -278,6 +385,11 @@ export default function Lightbox({
   }
 
   function onPointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    if (marquee.current?.id === e.pointerId) {
+      if (e.type === 'pointerup') drawSelection(e)
+      marquee.current = null
+      return
+    }
     pointers.current.delete(e.pointerId)
     if (pointers.current.size === 0) setDragging(false)
   }
@@ -370,6 +482,28 @@ export default function Lightbox({
         </div>
 
         <div className="capsule glass">
+          <button
+            className={`icon-btn${selecting ? ' on' : ''}`}
+            type="button"
+            title={selecting ? 'Stop Selecting' : 'Select Area'}
+            aria-label={selecting ? 'Stop Selecting' : 'Select Area'}
+            aria-pressed={selecting}
+            onClick={toggleSelecting}
+          >
+            <Icon name="crop" />
+          </button>
+          <button
+            className="icon-btn"
+            type="button"
+            title={selecting && selection ? 'Copy Selection' : isImage ? 'Copy Image' : 'Copy Frame'}
+            aria-label={selecting && selection ? 'Copy Selection' : isImage ? 'Copy Image' : 'Copy Frame'}
+            onClick={copy}
+          >
+            <Icon name="copy" />
+          </button>
+        </div>
+
+        <div className="capsule glass">
           <a className="icon-btn" href={backend.fileUrl(vaultId, dir, item, true)} title="Download" aria-label="Download">
             <Icon name="download" />
           </a>
@@ -391,7 +525,7 @@ export default function Lightbox({
 
       <div
         ref={stageRef}
-        className={`viewer-stage${zoomed ? ' zoomed' : ''}${dragging ? ' dragging' : ''}`}
+        className={`viewer-stage${zoomed ? ' zoomed' : ''}${dragging ? ' dragging' : ''}${selecting ? ' selecting' : ''}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -399,12 +533,12 @@ export default function Lightbox({
         onClick={() => {
           // A zoomed video has no browser controls: a click that wasn't a
           // drag plays or pauses it.
-          if (!zoomed || moved.current || !videoEl || isImage) return
+          if (selecting || !zoomed || moved.current || !videoEl || isImage) return
           if (videoEl.paused) void videoEl.play()
           else videoEl.pause()
         }}
         onDoubleClick={(e) => {
-          if (presses.current < 2) return
+          if (selecting || presses.current < 2) return
           const point = fromCentre(e.clientX, e.clientY)
           setZoom((z) => toggleAt(z, point, stageSize()))
         }}
@@ -418,13 +552,13 @@ export default function Lightbox({
               key={src}
               ref={setVideoEl}
               src={src}
-              controls={!zoomed}
+              controls={!zoomed && !selecting}
               controlsList="nofullscreen"
               autoPlay
               playsInline
               style={transform}
             />
-            {zoomed && videoEl && <VideoBar video={videoEl} />}
+            {(zoomed || selecting) && videoEl && <VideoBar video={videoEl} />}
             {api.isLikelyUnplayable(item.name) && (
               <p className="note">
                 Most browsers cannot play {item.name.split('.').pop()?.toUpperCase()} files. Download
@@ -434,6 +568,7 @@ export default function Lightbox({
           </>
         ) : (
           <img
+            ref={imgRef}
             src={src}
             alt={item.name}
             draggable={false}
@@ -443,7 +578,35 @@ export default function Lightbox({
             }
           />
         )}
+        {selectionBox && (
+          <div
+            className="selection"
+            style={{
+              left: selectionBox.x,
+              top: selectionBox.y,
+              width: selectionBox.width,
+              height: selectionBox.height,
+            }}
+          >
+            <span className="selection-size">
+              {selection?.width} × {selection?.height}
+            </span>
+          </div>
+        )}
       </div>
+
+      {(notice || (selecting && !selection)) && (
+        <div className={`capsule text glass viewer-notice${notice?.error ? ' error' : ''}`} role="status">
+          {notice ? (
+            <>
+              <Icon name={notice.error ? 'warning' : 'check'} size={14} />
+              {notice.text}
+            </>
+          ) : (
+            'Drag to select an area'
+          )}
+        </div>
+      )}
 
       {index > 0 && (
         <button
