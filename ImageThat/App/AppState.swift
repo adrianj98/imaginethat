@@ -127,10 +127,28 @@ public class AppState: ObservableObject {
             .map { SidebarItem(name: URL(fileURLWithPath: $0).lastPathComponent, url: URL(fileURLWithPath: $0), children: []) }
     }
 
-    /// Called on launch, and again by each window: starts the sources once.
+    /// Called on launch, and again by each window: starts the sources and
+    /// the cameras once.
     public func restoreSession() {
         loadFavorites()
         _ = startSources()
+        startCameras()
+    }
+
+    // MARK: Cameras
+
+    /// Settings key; stored inverted so Bluetooth control is on by default.
+    public static let cameraBluetoothOffKey = "cameraBluetoothOff"
+    private var camerasStarted = false
+
+    private func startCameras() {
+        guard !camerasStarted else { return }
+        camerasStarted = true
+        do {
+            try CameraBridge.shared.start(bluetooth: !AppSettings.shared.bool(forKey: Self.cameraBluetoothOffKey))
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     public var selectedItem: MediaItem? {

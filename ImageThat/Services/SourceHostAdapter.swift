@@ -211,7 +211,7 @@ public enum SourceHostAdapter {
     }
 }
 
-private extension DecryptResult {
+extension DecryptResult {
     /// `data` is copied to malloc'd memory, which Go frees.
     init(bytes data: Data) {
         self.init()

@@ -36,6 +36,9 @@ struct IntegrationTest {
         // === Test 5: Vaults on an imagethat-web server ===
         await RemoteServerTest.run(bridge: .shared) { check($0, $1, $2) }
 
+        // === Test 6: Camera control ===
+        await CameraTest.run { check($0, $1, $2) }
+
         // === Summary ===
         print("\n=== Results: \(passed) passed, \(failed) failed ===")
         if failed > 0 {
