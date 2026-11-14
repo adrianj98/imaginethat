@@ -346,6 +346,33 @@ static void test_sources(const char *vault, const char *password, const uint8_t 
     CHECK(!dir_contains(config_dir, want_photo + 1000, 64), "no plaintext in the config folder after the source tests");
 }
 
+static char *cam_write(void *ctx, int64_t link, const char *chr, const void *data, int64_t size) {
+    (void)ctx; (void)link; (void)chr; (void)data; (void)size;
+    return NULL;
+}
+static DecryptResult cam_read(void *ctx, int64_t link, const char *chr) {
+    (void)ctx; (void)link; (void)chr;
+    DecryptResult r = {0};
+    return r;
+}
+static void cam_close(void *ctx, int64_t link) { (void)ctx; (void)link; }
+static void cam_emit(void *ctx, const char *event) { (void)ctx; (void)event; }
+
+static void test_cameras(void) {
+    printf("--- cameras ---\n");
+    CHECK(contains_free(CameraList(), "\"error\":"), "CameraList before init is an error");
+    CameraHost host = {0};
+    CHECK(CameraInit(host, 1) != 0, "CameraInit without callbacks is refused");
+    host.write = cam_write; host.read = cam_read; host.close = cam_close; host.emit = cam_emit;
+    CHECK(CameraInit(host, 0) == 0, "CameraInit");
+    CHECK(contains_free(CameraLinkSpec(), "\"service\":\"be80\""), "CameraLinkSpec names the X5 service");
+    CHECK(contains_free(CameraList(), "{\"ok\":[]}"), "CameraList is empty");
+    CHECK(contains_free(CameraAttach("X5 TEST", 1), "bluetooth_off:"), "CameraAttach with Bluetooth off is refused");
+    DecryptResult f = CameraPreviewFrame("X5 TEST");
+    CHECK(f.size == 0 && f.error == NULL, "CameraPreviewFrame with no preview is empty");
+    GocryptfsFreeDecryptResult(f);
+}
+
 int main(int argc, char **argv) {
     if (argc != 4) {
         fprintf(stderr, "usage: %s <vault dir> <password> <plain dir>\n", argv[0]);
@@ -363,6 +390,7 @@ int main(int argc, char **argv) {
     if (want_photo_len == 0) return 1;
 
     test_sources(vault, password, want_photo, want_photo_len);
+    test_cameras();
 
     free(want_photo);
     printf("\n%d checks, %d failed\n", checks, failures);

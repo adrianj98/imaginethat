@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io/fs"
 
+	"github.com/adrianm/imagethat/core/camera/insta360"
 	"github.com/adrianm/imagethat/core/drive"
 	"github.com/adrianm/imagethat/core/remote"
 	"github.com/adrianm/imagethat/core/vault"
@@ -31,6 +32,15 @@ const (
 	NotConnected        = "not_connected"
 	Auth                = "auth"
 	Unsupported         = "unsupported"
+
+	// Camera control (core/camera/insta360).
+	BluetoothOff  = "bluetooth_off"
+	NoRoute       = "no_route"
+	WiFiNotJoined = "wifi_not_joined"
+	Timeout       = "timeout"
+	Unreachable   = "unreachable"
+	Rejected      = "rejected"
+	NotAllowed    = "not_allowed"
 )
 
 // Code returns err's code, or "" for an error without one.
@@ -68,6 +78,22 @@ func Code(err error) string {
 		return Auth
 	case errors.Is(err, errors.ErrUnsupported):
 		return Unsupported
+	case errors.Is(err, insta360.ErrBluetoothOff):
+		return BluetoothOff
+	case errors.Is(err, insta360.ErrNoRoute):
+		return NoRoute
+	case errors.Is(err, insta360.ErrWiFiNotJoined):
+		return WiFiNotJoined
+	case errors.Is(err, insta360.ErrTimeout):
+		return Timeout
+	case errors.Is(err, insta360.ErrUnreachable):
+		return Unreachable
+	case errors.Is(err, insta360.ErrRejected):
+		return Rejected
+	case errors.Is(err, insta360.ErrNotAllowed):
+		return NotAllowed
+	case errors.Is(err, insta360.ErrNotFound):
+		return NotFound
 	}
 	return ""
 }

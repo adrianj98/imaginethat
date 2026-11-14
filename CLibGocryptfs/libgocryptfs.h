@@ -145,4 +145,48 @@ extern char* SourceSetLast(const char* id, const char* path);
 extern char* SourceLast(void);
 extern void SourceFree(char* s);
 
+// --- Cameras (core/camera/insta360) ------------------------------------------
+//
+// The app owns the Bluetooth connections; Go decides everything said over
+// them. link is the app's own handle for one connection. chr is a
+// characteristic UUID from CameraLinkSpec. A returned char* error is malloc'd
+// by the app and freed by Go. char* results are {"ok":...} or
+// {"error":"<code>: ..."} and are freed with SourceFree. Error codes:
+// bluetooth_off, no_route, wifi_not_joined, timeout, unreachable, rejected,
+// not_allowed, not_found.
+
+typedef char* (*CameraLinkWriteFn)(void* ctx, int64_t link, const char* chr, const void* data, int64_t size);
+typedef DecryptResult (*CameraLinkReadFn)(void* ctx, int64_t link, const char* chr);
+typedef void (*CameraLinkCloseFn)(void* ctx, int64_t link);
+
+typedef struct {
+    void* ctx;
+    CameraLinkWriteFn write;
+    CameraLinkReadFn read;
+    CameraLinkCloseFn close;
+    SourceEmitFn emit; // {"kind":"status","id":...}
+} CameraHost;
+
+// bluetooth is 0 when Bluetooth control is switched off. 0 on success.
+extern int CameraInit(CameraHost host, int bluetooth);
+// {"namePrefix","service","write","notify","batteryService","batteryLevel"}
+extern char* CameraLinkSpec(void);
+// After connecting and subscribing to notify. Returns the camera's ID.
+extern char* CameraAttach(const char* name, int64_t link);
+// One notification; data is valid only during the call.
+extern void CameraDeliver(const char* id, const char* chr, const void* data, int64_t size);
+extern void CameraDetached(const char* id, const char* reason);
+extern char* CameraList(void);
+extern char* CameraStatus(const char* id);
+// action is "photo", "start" or "stop". Blocks until the camera answers.
+extern char* CameraShutter(const char* id, const char* action);
+extern char* CameraSettings(const char* id);
+extern char* CameraSet(const char* id, const char* key, const char* value);
+extern char* CameraWiFiOn(const char* id);
+extern char* CameraPreviewStart(const char* id);
+extern void CameraPreviewStop(const char* id);
+// The latest preview JPEG; size 0 when there is none yet.
+extern DecryptResult CameraPreviewFrame(const char* id);
+extern void CameraSetBluetooth(int on);
+
 #endif

@@ -70,4 +70,30 @@ static inline DecryptResult call_SourceDecodeVideoFn(SourceDecodeVideoFn fn, voi
     return fn(ctx, file, ext, maxEdge);
 }
 
+// The app's side of the camera list (core/camera/insta360). link is the
+// app's own handle for one Bluetooth connection. chr is a characteristic UUID
+// from CameraLinkSpec. A returned char* error is malloc'd and freed by Go.
+typedef char* (*CameraLinkWriteFn)(void* ctx, int64_t link, const char* chr, const void* data, int64_t size);
+typedef DecryptResult (*CameraLinkReadFn)(void* ctx, int64_t link, const char* chr);
+typedef void (*CameraLinkCloseFn)(void* ctx, int64_t link);
+
+typedef struct {
+    void* ctx;
+    CameraLinkWriteFn write;
+    CameraLinkReadFn read;
+    CameraLinkCloseFn close;
+    SourceEmitFn emit; // eventJSON is {"kind":"status","id":...}
+} CameraHost;
+
+static inline char* call_CameraLinkWriteFn(CameraLinkWriteFn fn, void* ctx, int64_t link, const char* chr,
+                                           const void* data, int64_t size) {
+    return fn(ctx, link, chr, data, size);
+}
+static inline DecryptResult call_CameraLinkReadFn(CameraLinkReadFn fn, void* ctx, int64_t link, const char* chr) {
+    return fn(ctx, link, chr);
+}
+static inline void call_CameraLinkCloseFn(CameraLinkCloseFn fn, void* ctx, int64_t link) {
+    fn(ctx, link);
+}
+
 #endif
