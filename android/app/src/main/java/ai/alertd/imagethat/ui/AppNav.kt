@@ -25,6 +25,7 @@ internal object Routes {
     const val HOME = "home"
     const val CONNECT = "connect"
     const val DRIVE = "drive"
+    const val CAMERA = "camera"
     const val SET_OFFLINE = "setOffline"
     const val SERVERS = "servers/{serverKey}"
     const val BROWSER = "browser/{sourceId}"
@@ -91,7 +92,11 @@ fun AppNav(session: Session, activity: FragmentActivity? = null, nav: NavHostCon
                 onSetOfflinePassword = { nav.navigate(Routes.SET_OFFLINE) },
                 onOpenSource = { nav.navigate(Routes.browser(it)) },
                 onOpenDrive = { nav.navigate(Routes.DRIVE) },
+                onOpenCameras = { nav.navigate(Routes.CAMERA) },
             )
+        }
+        composable(Routes.CAMERA) {
+            CameraScreen(onBack = { nav.popBackStack() })
         }
         composable(Routes.DRIVE) {
             DriveScreen(

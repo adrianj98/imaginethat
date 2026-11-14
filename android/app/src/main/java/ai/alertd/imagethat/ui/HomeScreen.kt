@@ -89,6 +89,7 @@ fun HomeScreen(
     onSetOfflinePassword: () -> Unit,
     onOpenSource: (sourceId: String) -> Unit,
     onOpenDrive: () -> Unit = {},
+    onOpenCameras: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -256,6 +257,15 @@ fun HomeScreen(
                 if (state.driveClientId == null) "Connect Google Drive" else "Browse Google Drive", onClick = onOpenDrive, trailing = null,
                 leading = { IconTile(AppIcons.Plus, tint = Palette.TextSecondary, dashed = true) },
                 modifier = Modifier.testTag("drive-row"),
+            )
+        }
+
+        Section("Cameras") {
+            CardRow(
+                "Cameras", onClick = onOpenCameras,
+                subtitle = "Control an Insta360 X5 nearby",
+                leading = { IconTile(AppIcons.Image) },
+                modifier = Modifier.testTag("cameras-row"),
             )
         }
 

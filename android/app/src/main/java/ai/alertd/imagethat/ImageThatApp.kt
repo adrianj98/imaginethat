@@ -1,5 +1,8 @@
 package ai.alertd.imagethat
 
+import ai.alertd.imagethat.camera.AndroidCameraRadio
+import ai.alertd.imagethat.camera.CameraRepository
+import ai.alertd.imagethat.camera.GoCameras
 import ai.alertd.imagethat.keys.KeyVault
 import ai.alertd.imagethat.local.LocalVaults
 import ai.alertd.imagethat.media.ThumbnailFetcher
@@ -34,6 +37,21 @@ class AppContainer(private val context: Context) {
         },
         alarm = AndroidLockAlarm(context),
     )
+
+    private val cameraPrefs = context.getSharedPreferences("camera", Context.MODE_PRIVATE)
+
+    /** Bluetooth control of cameras; on unless switched off on the Cameras screen. */
+    var cameraBluetooth: Boolean
+        get() = cameraPrefs.getBoolean("bluetooth", true)
+        set(value) = cameraPrefs.edit().putBoolean("bluetooth", value).apply()
+
+    /** Made when the Cameras screen first opens, so nothing scans before then. */
+    val cameras: CameraRepository by lazy {
+        lateinit var repo: CameraRepository
+        val go = GoCameras(cameraBluetooth) { kind, id -> repo.onGoEvent(kind, id) }
+        repo = CameraRepository(AndroidCameraRadio(context), go)
+        repo
+    }
 }
 
 class ImageThatApp : Application(), SingletonImageLoader.Factory {

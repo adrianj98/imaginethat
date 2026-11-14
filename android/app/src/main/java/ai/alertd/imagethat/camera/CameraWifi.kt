@@ -12,13 +12,13 @@ import android.net.wifi.WifiNetworkSpecifier
  * Go's HTTP reaches the camera at 192.168.42.1. The password is used for
  * this request only and never stored.
  */
-class CameraWifi(context: Context) {
+class CameraWifi(context: Context) : WifiJoiner {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
     private var callback: ConnectivityManager.NetworkCallback? = null
 
     val joined: Boolean get() = callback != null
 
-    fun join(ssid: String, password: String, onResult: (ok: Boolean) -> Unit) {
+    override fun join(ssid: String, password: String, onResult: (Boolean) -> Unit) {
         leave()
         val spec = WifiNetworkSpecifier.Builder().setSsid(ssid).setWpa2Passphrase(password).build()
         val request = NetworkRequest.Builder()
@@ -44,7 +44,7 @@ class CameraWifi(context: Context) {
     }
 
     /** Unbinds the app from the camera's network. */
-    fun leave() {
+    override fun leave() {
         val cb = callback ?: return
         callback = null
         cm.bindProcessToNetwork(null)
