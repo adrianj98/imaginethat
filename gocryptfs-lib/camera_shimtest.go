@@ -25,6 +25,7 @@ import (
 // answers each command with a reply of status `answer` (0 for silence).
 var tCam struct {
 	sync.Mutex
+	deliver   sync.Mutex // replies go out whole and in order
 	written  map[int64][]byte // whole stream per link
 	closed   map[int64]bool
 	events   []string
@@ -60,6 +61,8 @@ func tCamWrite(ctx unsafe.Pointer, link C.int64_t, chr *C.char, data unsafe.Poin
 			r := append([]byte(nil), all[start:start+n]...)
 			binary.LittleEndian.PutUint16(r[7:9], answer)
 			go func() {
+				tCam.deliver.Lock()
+				defer tCam.deliver.Unlock()
 				for _, c := range insta360.Chunks(r) {
 					tCameraDeliver(id, "be82", c)
 				}

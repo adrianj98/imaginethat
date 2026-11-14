@@ -47,8 +47,10 @@ func testCameras(t *testing.T, bluetooth bool, osc map[string]string) (*Cameras,
 }
 
 // answering makes a fake link that answers every command with 200 and body.
+// Replies go out whole and in order, as Bluetooth notifications do.
 func answering(c *Cameras, id string, body []byte) *fakeLink {
 	l := &fakeLink{}
+	var deliver sync.Mutex
 	l.onWrite = func(f []byte) {
 		if len(f) < 16 || f[4] != typeMessage {
 			return
@@ -57,6 +59,8 @@ func answering(c *Cameras, id string, body []byte) *fakeLink {
 		r[7], r[8] = byte(StatusOK), 0
 		r = withLength(append(r[4:16], body...))
 		go func() {
+			deliver.Lock()
+			defer deliver.Unlock()
 			for _, ch := range Chunks(r) {
 				c.Deliver(id, Spec().Notify, ch)
 			}
@@ -282,5 +286,44 @@ func TestSetBluetoothOffClosesLinks(t *testing.T) {
 	}
 	if _, err := c.Attach("X5 3SE4WG", &fakeLink{}); !errors.Is(err, ErrBluetoothOff) {
 		t.Errorf("Attach after off: %v", err)
+	}
+}
+
+// The status query sent on attach must not undo a state change that happened
+// while it was in flight.
+func TestStatusQueryDoesNotOverrideNewerState(t *testing.T) {
+	c, _, _ := testCameras(t, true, nil)
+	id := "X5 3SE4WG"
+	l := &fakeLink{}
+	var deliver sync.Mutex
+	l.onWrite = func(f []byte) {
+		if len(f) < 16 || f[4] != typeMessage {
+			return
+		}
+		r := append([]byte(nil), f...)
+		r[7], r[8] = byte(StatusOK), 0
+		delay := time.Duration(0)
+		if Code(f[7]) == CaptureStatus {
+			r = withLength(append(r[4:16], mustHex(t, "0a06080010005000")...)) // idle
+			delay = 60 * time.Millisecond
+		}
+		go func() {
+			time.Sleep(delay)
+			deliver.Lock()
+			defer deliver.Unlock()
+			for _, ch := range Chunks(r) {
+				c.Deliver(id, Spec().Notify, ch)
+			}
+		}()
+	}
+	if _, err := c.Attach(id, l); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Shutter(context.Background(), id, "start"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(120 * time.Millisecond)
+	if st, _ := c.Status(id); !st.Recording {
+		t.Errorf("a late idle status reply undid the start: %+v", st)
 	}
 }

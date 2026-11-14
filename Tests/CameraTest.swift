@@ -16,6 +16,8 @@ enum CameraTest {
         private var _connects: [UUID] = []
         private var _disconnects: [UUID] = []
         var answer = true
+        /// Serial, so replies go out whole and in order, as notifications do.
+        private let replies = DispatchQueue(label: "fake.central.replies")
 
         var scanning: String? { lock.withLock { _scanning } }
         var connects: [UUID] { lock.withLock { _connects } }
@@ -41,7 +43,7 @@ enum CameraTest {
             var reply = frame
             reply[7] = 0xC8
             reply[8] = 0
-            DispatchQueue.global().async { [weak self] in self?.notify(p, reply) }
+            replies.async { [weak self] in self?.notify(p, reply) }
         }
         func read(_ p: UUID, char: String) throws -> Data {
             throw SourceError(code: "", message: "no battery service on macOS")

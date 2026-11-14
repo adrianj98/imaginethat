@@ -65,6 +65,7 @@ type Options struct {
 
 type camera struct {
 	st         Status
+	recVersion int // bumped on every recording change
 	link       Link
 	ble        *BLE
 	detachedAt time.Time
@@ -142,16 +143,21 @@ func (c *Cameras) Attach(name string, l Link) (string, error) {
 		return "", fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	c.changed(id)
-	go c.afterAttach(id, b, stop)
+	go c.afterAttach(id, b, stop, c.recVersion(id))
 	return id, nil
 }
 
 // afterAttach reads the recording state once, then the battery now and
 // every batteryEach.
-func (c *Cameras) afterAttach(id string, b *BLE, stop chan struct{}) {
+// before is the recording version at attach, taken before this goroutine
+// runs, so a start that races ahead of the query is never undone.
+func (c *Cameras) afterAttach(id string, b *BLE, stop chan struct{}, before int) {
 	if f, err := b.Do(context.Background(), CaptureStatus, nil); err == nil {
 		_, v, ok := Field(f.Body, 1, 1)
-		c.setRecording(id, ok && v != 0)
+		// A start, stop or notification while the query was out is newer.
+		if c.recVersion(id) == before {
+			c.setRecording(id, ok && v != 0)
+		}
 	}
 	t := time.NewTicker(c.batteryEach)
 	defer t.Stop()
@@ -179,7 +185,21 @@ func (c *Cameras) update(id string, f func(*Status)) {
 	}
 }
 
+func (c *Cameras) recVersion(id string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cam := c.cams[id]; cam != nil {
+		return cam.recVersion
+	}
+	return 0
+}
+
 func (c *Cameras) setRecording(id string, on bool) {
+	c.mu.Lock()
+	if cam := c.cams[id]; cam != nil {
+		cam.recVersion++
+	}
+	c.mu.Unlock()
 	c.update(id, func(s *Status) {
 		if on && !s.Recording {
 			s.RecordingSince = time.Now()
