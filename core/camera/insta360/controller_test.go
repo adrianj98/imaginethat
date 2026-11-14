@@ -1,0 +1,286 @@
+package insta360
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const optionsReply = `{"name":"camera.getOptions","state":"done","results":{"options":{
+	"captureMode":"video","captureModeSupport":["image","video","interval"],
+	"batteryLevel":0.81,"remainingSpace":2000000000}}}`
+
+type events struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (e *events) emit(Event) { e.mu.Lock(); e.n++; e.mu.Unlock() }
+func (e *events) count() int  { e.mu.Lock(); defer e.mu.Unlock(); return e.n }
+
+func testCameras(t *testing.T, bluetooth bool, osc map[string]string) (*Cameras, *oscServer, *events) {
+	t.Helper()
+	ev := &events{}
+	base := "http://127.0.0.1:1" // nothing listens: unreachable
+	var s *oscServer
+	if osc != nil {
+		s = &oscServer{replies: osc}
+		srv := httptest.NewServer(http.HandlerFunc(s.handler))
+		t.Cleanup(srv.Close)
+		base = srv.URL
+	}
+	c := New(Options{Bluetooth: bluetooth, OSCBase: base, Emit: ev.emit})
+	c.newBLE = func(l Link, note func(Frame), log func(string)) *BLE {
+		b := fastBLE(l, note, log)
+		b.silentAfter = time.Hour
+		b.timeout = 300 * time.Millisecond
+		return b
+	}
+	c.goneAfter = 100 * time.Millisecond
+	t.Cleanup(c.Close)
+	return c, s, ev
+}
+
+// answering makes a fake link that answers every command with 200 and body.
+func answering(c *Cameras, id string, body []byte) *fakeLink {
+	l := &fakeLink{}
+	l.onWrite = func(f []byte) {
+		if len(f) < 16 || f[4] != typeMessage {
+			return
+		}
+		r := append([]byte(nil), f...)
+		r[7], r[8] = byte(StatusOK), 0
+		r = withLength(append(r[4:16], body...))
+		go func() {
+			for _, ch := range Chunks(r) {
+				c.Deliver(id, Spec().Notify, ch)
+			}
+		}()
+	}
+	return l
+}
+
+func TestBluetoothOffMakesNoLinkCalls(t *testing.T) {
+	c, _, _ := testCameras(t, false, map[string]string{"camera.getOptions": optionsReply})
+	l := &fakeLink{}
+	if _, err := c.Attach("X5 3SE4WG", l); !errors.Is(err, ErrBluetoothOff) {
+		t.Fatalf("Attach: %v", err)
+	}
+	if l.calls != 0 {
+		t.Errorf("%d link calls", l.calls)
+	}
+	set, err := c.Settings(context.Background(), "")
+	if err != nil || len(set) == 0 || set[0].Value != "video" {
+		t.Errorf("Settings with Bluetooth off: %+v, %v", set, err)
+	}
+}
+
+func TestShutterRoutes(t *testing.T) {
+	c, s, _ := testCameras(t, true, map[string]string{
+		"camera.getOptions":   optionsReply,
+		"camera.startCapture": `{"state":"done"}`,
+		"camera.takePicture":  `{"state":"inProgress","id":"1"}`,
+	})
+	var id string
+	l := answering(c, "X5 3SE4WG", nil)
+	id, err := c.Attach("X5 3SE4WG", l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := c.Shutter(ctx, id, "start"); err != nil {
+		t.Fatal(err)
+	}
+	var sawStart bool
+	for _, f := range l.messages() {
+		if f[7] == byte(StartCapture) && f[4] == typeMessage {
+			sawStart = true
+		}
+	}
+	if !sawStart || len(s.bodies) != 0 {
+		t.Errorf("start over Bluetooth: %v; OSC requests %q", sawStart, s.bodies)
+	}
+	// Photo always goes over Wi-Fi: the X5 ignores TAKE_PICTURE over Bluetooth.
+	if err := c.Shutter(ctx, id, "photo"); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.bodies) != 1 || !strings.Contains(s.bodies[0], "camera.takePicture") {
+		t.Errorf("photo: OSC requests %q", s.bodies)
+	}
+	// Without Bluetooth, start goes over Wi-Fi.
+	c.Detached(id, nil)
+	if err := c.Shutter(ctx, id, "start"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s.bodies[len(s.bodies)-1], "camera.startCapture") {
+		t.Errorf("start over Wi-Fi: %q", s.bodies)
+	}
+	if err := c.Shutter(ctx, id, "rewind"); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("unknown action: %v", err)
+	}
+}
+
+func TestShutterNoRoute(t *testing.T) {
+	c, _, _ := testCameras(t, true, nil)
+	var id string
+	id, _ = c.Attach("X5 3SE4WG", answering(c, "X5 3SE4WG", nil))
+	c.Detached(id, nil)
+	if err := c.Shutter(context.Background(), id, "start"); !errors.Is(err, ErrNoRoute) {
+		t.Errorf("start with no link: %v", err)
+	}
+	if err := c.Shutter(context.Background(), id, "photo"); !errors.Is(err, ErrNoRoute) {
+		t.Errorf("photo with no Wi-Fi: %v", err)
+	}
+}
+
+func TestRecordingFromNotifications(t *testing.T) {
+	c, _, ev := testCameras(t, true, nil)
+	var id string
+	id, _ = c.Attach("X5 3SE4WG", answering(c, "X5 3SE4WG", mustHex(t, "0a06080010005000")))
+	time.Sleep(30 * time.Millisecond)
+	before := ev.count()
+	reply(c.cams[id].ble, mustHex(t, "16000000040000102002ff8a43f40000081810003800"))
+	st, _ := c.Status(id)
+	if !st.Recording || st.RecordingSince.IsZero() {
+		t.Errorf("recording not set: %+v", st)
+	}
+	reply(c.cams[id].ble, mustHex(t, "16000000040000102002ff8a43f40000080010003800"))
+	st, _ = c.Status(id)
+	if st.Recording || !st.RecordingSince.IsZero() {
+		t.Errorf("recording not cleared: %+v", st)
+	}
+	if ev.count() < before+2 {
+		t.Errorf("events %d -> %d", before, ev.count())
+	}
+}
+
+func TestStopSetsLastFile(t *testing.T) {
+	c, _, _ := testCameras(t, true, nil)
+	var id string
+	body := mustHex(t, "0a300a2e2f4443494d2f43616d65726130312f5649445f32303138313030355f3139323430335f30305f3031302e696e7376")
+	id, _ = c.Attach("X5 3SE4WG", answering(c, "X5 3SE4WG", body))
+	if err := c.Shutter(context.Background(), id, "stop"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := c.Status(id)
+	if st.LastFile != "/DCIM/Camera01/VID_20181005_192403_00_010.insv" {
+		t.Errorf("LastFile %q", st.LastFile)
+	}
+}
+
+func TestSettingsFromOptions(t *testing.T) {
+	c, _, _ := testCameras(t, true, map[string]string{"camera.getOptions": optionsReply, "camera.setOptions": `{"state":"done"}`})
+	var id string
+	id, _ = c.Attach("X5 3SE4WG", answering(c, "X5 3SE4WG", nil))
+	set, err := c.Settings(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(set) != 1 || set[0].Key != "captureMode" || set[0].Value != "video" || len(set[0].Choices) != 3 || !set[0].NeedsWiFi {
+		t.Errorf("settings %+v", set)
+	}
+	st, _ := c.Status(id)
+	if !st.WiFi || st.Battery != 81 || st.FreeBytes != 2000000000 {
+		t.Errorf("status after options %+v", st)
+	}
+	if err := c.Set(context.Background(), id, "captureMode", "image"); err != nil {
+		t.Error(err)
+	}
+	if err := c.Set(context.Background(), id, "delete", "all"); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("unknown setting: %v", err)
+	}
+}
+
+func TestSettingsWithoutWiFi(t *testing.T) {
+	c, _, _ := testCameras(t, true, nil)
+	var id string
+	id, _ = c.Attach("X5 3SE4WG", answering(c, "X5 3SE4WG", nil))
+	set, err := c.Settings(context.Background(), id)
+	if err != nil || len(set) != 1 || set[0].Value != "" || !set[0].NeedsWiFi {
+		t.Errorf("settings %+v, %v", set, err)
+	}
+	if err := c.Set(context.Background(), id, "captureMode", "image"); !errors.Is(err, ErrWiFiNotJoined) {
+		t.Errorf("Set without Wi-Fi: %v", err)
+	}
+}
+
+func TestPreviewNeedsWiFi(t *testing.T) {
+	c, _, _ := testCameras(t, true, nil)
+	if err := c.PreviewStart(""); !errors.Is(err, ErrWiFiNotJoined) {
+		t.Errorf("PreviewStart: %v", err)
+	}
+}
+
+func TestPreviewKeepsLatestFrame(t *testing.T) {
+	c, _, _ := testCameras(t, true, map[string]string{})
+	if err := c.PreviewStart(""); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(60 * time.Millisecond)
+	f := c.PreviewFrame("")
+	c.PreviewStop("")
+	if len(f) != 5 || f[0] != 0xFF {
+		t.Errorf("frame %x", f)
+	}
+}
+
+func TestWiFiOnHasNoReply(t *testing.T) {
+	c, _, _ := testCameras(t, true, nil)
+	l := &fakeLink{} // never answers, as the X5 does for OPEN_CAMERA_WIFI
+	id, _ := c.Attach("X5 3SE4WG", l)
+	if err := c.WiFiOn(context.Background(), id); err != nil {
+		t.Errorf("WiFiOn: %v", err)
+	}
+	var sent bool
+	for _, f := range l.messages() {
+		if f[4] == typeMessage && f[7] == byte(OpenWiFi) {
+			sent = true
+		}
+	}
+	if !sent {
+		t.Error("OPEN_CAMERA_WIFI not sent")
+	}
+}
+
+func TestDetachedCameraKeptUntilGone(t *testing.T) {
+	c, _, _ := testCameras(t, true, nil)
+	var id string
+	id, _ = c.Attach("X5 3SE4WG", answering(c, "X5 3SE4WG", nil))
+	c.Detached(id, nil)
+	if l := c.List(); len(l) != 1 || l[0].Bluetooth {
+		t.Errorf("right after detach: %+v", l)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if l := c.List(); len(l) != 0 {
+		t.Errorf("after goneAfter: %+v", l)
+	}
+	// Seen again: attached under the same ID.
+	var id2 string
+	id2, _ = c.Attach("X5 3SE4WG", answering(c, "X5 3SE4WG", nil))
+	if id2 != id {
+		t.Errorf("reattach id %q, want %q", id2, id)
+	}
+}
+
+func TestSetBluetoothOffClosesLinks(t *testing.T) {
+	c, _, _ := testCameras(t, true, nil)
+	var id string
+	l := answering(c, "X5 3SE4WG", nil)
+	id, _ = c.Attach("X5 3SE4WG", l)
+	c.SetBluetooth(false)
+	l.mu.Lock()
+	closed := l.closed
+	l.mu.Unlock()
+	st, _ := c.Status(id)
+	if !closed || st.Bluetooth {
+		t.Errorf("closed %v, status %+v", closed, st)
+	}
+	if _, err := c.Attach("X5 3SE4WG", &fakeLink{}); !errors.Is(err, ErrBluetoothOff) {
+		t.Errorf("Attach after off: %v", err)
+	}
+}
