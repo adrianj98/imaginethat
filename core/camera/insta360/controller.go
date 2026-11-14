@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -16,6 +20,9 @@ var (
 	ErrNoRoute = errors.New("insta360: camera not connected")
 	// ErrWiFiNotJoined means the control needs the camera's Wi-Fi.
 	ErrWiFiNotJoined = errors.New("insta360: join the camera's Wi-Fi")
+	// ErrBusy means a shutter command for this camera is still waiting for
+	// the camera; the press is not sent.
+	ErrBusy = errors.New("insta360: the camera is still answering the last press")
 	// ErrNotFound means no camera has that ID.
 	ErrNotFound = errors.New("insta360: no such camera")
 )
@@ -61,6 +68,11 @@ type Options struct {
 	OSCBase   string      // DefaultOSCBase if empty
 	Emit      func(Event) // may be nil
 	Log       func(string)
+	// SocketControl, if set, is called with every socket opened to the
+	// camera's Wi-Fi before it connects. Android binds it to the camera's
+	// network there: Go's sockets do not follow bindProcessToNetwork. An
+	// error fails the connection.
+	SocketControl func(fd uintptr) error
 }
 
 type camera struct {
@@ -83,12 +95,15 @@ type Cameras struct {
 	newBLE      func(Link, func(Frame), func(string)) *BLE
 	goneAfter   time.Duration
 	batteryEach time.Duration
+	wifiEvery   time.Duration
 
 	mu        sync.Mutex
+	shooting  map[string]bool // cameras with a shutter command in flight
 	bluetooth bool
 	cams      map[string]*camera
 	preview   context.CancelFunc
 	frame     []byte
+	watchStop chan struct{} // set while WatchWiFi is on
 }
 
 // New makes the camera list.
@@ -102,10 +117,22 @@ func New(o Options) *Cameras {
 	if o.Log == nil {
 		o.Log = func(string) {}
 	}
+	osc := NewOSC(o.OSCBase)
+	if o.SocketControl != nil {
+		osc.HTTP = &http.Client{Transport: &http.Transport{DialContext: (&net.Dialer{
+			Control: func(_, _ string, raw syscall.RawConn) error {
+				var err error
+				if cerr := raw.Control(func(fd uintptr) { err = o.SocketControl(fd) }); cerr != nil {
+					return cerr
+				}
+				return err
+			},
+		}).DialContext}}
+	}
 	return &Cameras{
-		osc: NewOSC(o.OSCBase), emit: o.Emit, log: o.Log,
-		newBLE: NewBLE, goneAfter: 30 * time.Second, batteryEach: time.Minute,
-		bluetooth: o.Bluetooth, cams: map[string]*camera{},
+		osc: osc, emit: o.Emit, log: o.Log,
+		newBLE: NewBLE, goneAfter: 30 * time.Second, batteryEach: time.Minute, wifiEvery: 3 * time.Second,
+		bluetooth: o.Bluetooth, cams: map[string]*camera{}, shooting: map[string]bool{},
 	}
 }
 
@@ -251,7 +278,7 @@ func (c *Cameras) List() []Status {
 	defer c.mu.Unlock()
 	out := []Status{}
 	for id, cam := range c.cams {
-		if cam.ble == nil && !cam.detachedAt.IsZero() && time.Since(cam.detachedAt) > c.goneAfter {
+		if cam.ble == nil && !cam.st.WiFi && !cam.detachedAt.IsZero() && time.Since(cam.detachedAt) > c.goneAfter {
 			delete(c.cams, id)
 			continue
 		}
@@ -288,8 +315,25 @@ func (c *Cameras) wifi(ctx context.Context, id string) bool {
 }
 
 // Shutter takes a photo or starts or stops recording. action is "photo",
-// "start" or "stop". A command that times out is not sent again.
+// "start" or "stop". A command that times out is not sent again, and a press
+// while the last one is unanswered returns ErrBusy without sending anything.
 func (c *Cameras) Shutter(ctx context.Context, id, action string) error {
+	c.mu.Lock()
+	if c.shooting[id] {
+		c.mu.Unlock()
+		return ErrBusy
+	}
+	c.shooting[id] = true
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.shooting, id)
+		c.mu.Unlock()
+	}()
+	return c.shutter(ctx, id, action)
+}
+
+func (c *Cameras) shutter(ctx context.Context, id, action string) error {
 	var code Code
 	var osc string
 	switch action {
@@ -458,8 +502,77 @@ func (c *Cameras) SetBluetooth(on bool) {
 	}
 }
 
+// WatchWiFi checks the camera's Wi-Fi every few seconds while on, so the
+// apps see it joined or left without running a command. A camera found only
+// on Wi-Fi is listed under its Bluetooth name. The apps turn it on while a
+// camera screen is showing.
+func (c *Cameras) WatchWiFi(on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if on == (c.watchStop != nil) {
+		return
+	}
+	if !on {
+		close(c.watchStop)
+		c.watchStop = nil
+		return
+	}
+	stop := make(chan struct{})
+	c.watchStop = stop
+	go func() {
+		t := time.NewTicker(c.wifiEvery)
+		defer t.Stop()
+		for {
+			c.checkWiFi()
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+			}
+		}
+	}()
+}
+
+// wifiName is the camera's Bluetooth name worked out from /osc/info: the X5
+// advertises "X5 " and the last six characters of its serial number.
+func wifiName(model, serial string) string {
+	if len(serial) >= 6 && strings.Contains(model, "X5") {
+		return "X5 " + serial[len(serial)-6:]
+	}
+	if model != "" {
+		return model
+	}
+	return "Insta360 camera"
+}
+
+func (c *Cameras) checkWiFi() {
+	model, serial, ok := c.osc.Info(context.Background())
+	name := wifiName(model, serial)
+	var changed []string
+	c.mu.Lock()
+	if ok && c.cams[name] == nil {
+		c.cams[name] = &camera{st: Status{ID: name, Name: name, Battery: -1, FreeBytes: -1}}
+	}
+	for id, cam := range c.cams {
+		want := ok && id == name
+		if cam.st.WiFi != want {
+			cam.st.WiFi = want
+			changed = append(changed, id)
+		}
+		// A camera only ever seen on Wi-Fi goes when its Wi-Fi does.
+		if !want && cam.ble == nil && cam.detachedAt.IsZero() {
+			delete(c.cams, id)
+		}
+	}
+	c.mu.Unlock()
+	for _, id := range changed {
+		c.changed(id)
+	}
+}
+
 // Close stops everything.
 func (c *Cameras) Close() {
+	c.WatchWiFi(false)
 	c.PreviewStop("")
 	c.SetBluetooth(false)
 }

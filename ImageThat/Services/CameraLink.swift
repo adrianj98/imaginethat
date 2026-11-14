@@ -21,6 +21,8 @@ public protocol CameraCentralDelegate: AnyObject {
 /// from Go's CameraLinkSpec.
 public protocol CameraCentral: AnyObject {
     var delegate: CameraCentralDelegate? { get set }
+    /// Starts the radio; the first time, macOS asks for Bluetooth permission.
+    func activate()
     func scan(service: String)
     func stopScan()
     func connect(_ peripheral: UUID, spec: CameraLinkSpec)
@@ -40,6 +42,7 @@ final class CameraLink: CameraCentralDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var enabled: Bool
     private var radioOn = false
+    private var radioState = CameraRadioState.unknown
     private var nextHandle: Int64 = 1
     private var handles: [Int64: UUID] = [:]
     private var connected: [UUID: (handle: Int64, name: String)] = [:]
@@ -56,12 +59,14 @@ final class CameraLink: CameraCentralDelegate, @unchecked Sendable {
     /// Bluetooth control on or off. Off stops scanning and disconnects every
     /// camera at once.
     func setEnabled(_ on: Bool) {
-        let (scan, drop): (Bool, [UUID]) = lock.withLock {
+        let (scan, drop, state): (Bool, [UUID], CameraRadioState) = lock.withLock {
             enabled = on
             let drop = on ? [] : Array(connected.keys) + Array(connecting)
             if !on { connecting.removeAll() }
-            return (on && radioOn, drop)
+            return (on && radioOn, drop, radioState)
         }
+        if on { central.activate() }
+        bridge?.radioChanged(state, enabled: on)
         if scan {
             central.scan(service: spec.service)
         } else {
@@ -73,11 +78,12 @@ final class CameraLink: CameraCentralDelegate, @unchecked Sendable {
     // MARK: CameraCentralDelegate
 
     func radioChanged(_ state: CameraRadioState) {
-        let scan: Bool = lock.withLock {
+        let (scan, on): (Bool, Bool) = lock.withLock {
+            radioState = state
             radioOn = state == .poweredOn
-            return radioOn && enabled
+            return (radioOn && enabled, enabled)
         }
-        bridge?.radioChanged(state)
+        bridge?.radioChanged(state, enabled: on)
         if scan { central.scan(service: spec.service) }
     }
 
@@ -170,7 +176,7 @@ public final class CoreBluetoothCentral: NSObject, CameraCentral, CBCentralManag
     }
 
     /// Creates the CBCentralManager, which asks for Bluetooth permission the
-    /// first time.
+    /// first time. Called only while Bluetooth control is on.
     public func activate() {
         queue.async { [self] in
             if manager == nil { manager = CBCentralManager(delegate: self, queue: queue) }

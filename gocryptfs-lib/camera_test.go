@@ -126,3 +126,17 @@ func TestCameraDetached(t *testing.T) {
 	// Silence from OPEN_CAMERA_WIFI counts as sent, but not with no link.
 	wantErr(t, tCameraWiFiOn(id), "no_route:")
 }
+
+func TestCameraWatchWiFiAndBusy(t *testing.T) {
+	startCameras(t, true)
+	tCameraWatchWiFi(true)
+	tCameraWatchWiFi(false) // nothing listens at the test address; it must start and stop cleanly
+	var id string
+	jok(t, tCameraAttach("X5 TEST", 11), &id)
+	tCamSet(0, false) // the camera never answers, so the first press stays in flight
+	done := make(chan string, 1)
+	go func() { done <- tCameraShutter(id, "start") }()
+	waitUntil(t, "the first press to go out", func() bool { return bytes.Contains(tCamWritten(11), []byte{0x04, 0x00, 0x00, 0x04, 0x00}) })
+	wantErr(t, tCameraShutter(id, "start"), "busy:")
+	wantErr(t, <-done, "timeout:")
+}

@@ -2,7 +2,11 @@ package mobile
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+
 	"errors"
+	"github.com/adrianm/imagethat/core/camera/insta360"
 	"strings"
 	"sync"
 	"testing"
@@ -77,7 +81,7 @@ func (l *listener) OnEvent(kind, id string) {
 func newTestCameras(t *testing.T, bluetooth bool) (*Cameras, *listener) {
 	t.Helper()
 	ls := &listener{}
-	c := newCameras(bluetooth, ls, "http://127.0.0.1:1")
+	c := newCameras(bluetooth, ls, nil, "http://127.0.0.1:1")
 	t.Cleanup(c.Close)
 	return c, ls
 }
@@ -181,5 +185,48 @@ func TestCamerasSetBluetoothOff(t *testing.T) {
 	c.Detached(id, "gone")
 	if err := c.Shutter(id, "start"); err == nil || !strings.HasPrefix(err.Error(), "no_route: ") {
 		t.Errorf("Shutter after detach: %v", err)
+	}
+}
+
+type binder struct {
+	mu  sync.Mutex
+	fds []int64
+}
+
+func (b *binder) Bind(fd int64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.fds = append(b.fds, fd)
+	return nil
+}
+
+// Kotlin binds every socket Go opens to the camera's Wi-Fi.
+func TestCamerasBindSocketsThroughTheApp(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"model":"Insta360 X5","serialNumber":"IAHYA2503SE4WG"}`))
+	}))
+	defer srv.Close()
+	b := &binder{}
+	c := newCameras(false, &listener{}, b, srv.URL)
+	defer c.Close()
+	c.WatchWiFi(true)
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(c.ListJSON(), `"id":"X5 3SE4WG"`) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	c.WatchWiFi(false)
+	if !strings.Contains(c.ListJSON(), `"wifi":true`) {
+		t.Errorf("Wi-Fi camera not listed: %s", c.ListJSON())
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.fds) == 0 || b.fds[0] <= 0 {
+		t.Errorf("Bind calls %v", b.fds)
+	}
+}
+
+func TestCamerasBusyCode(t *testing.T) {
+	if !strings.HasPrefix(wrapErr(insta360.ErrBusy).Error(), "busy: ") {
+		t.Error("ErrBusy has no busy code")
 	}
 }

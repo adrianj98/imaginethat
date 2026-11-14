@@ -131,10 +131,10 @@ func TestReassembleRejectsBadLength(t *testing.T) {
 	if _, err := r.Push(mustHex(t, "01000100 04")); err == nil {
 		t.Error("length 65537 accepted")
 	}
-	// The reassembler resets after an error and decodes the next good frame.
-	fs, err := r.Push(mustHex(t, "07000000050000"))
-	if err != nil || len(fs) != 1 {
-		t.Errorf("after reset: %v, %v", fs, err)
+	// The reassembler drops the leftovers and decodes the next good frame.
+	fs, _ := r.Push(mustHex(t, "07000000050000"))
+	if len(fs) != 1 || fs[0].Type != 5 {
+		t.Errorf("after bad lengths: %v", fs)
 	}
 }
 
@@ -167,5 +167,33 @@ func TestRecordedFramesDecode(t *testing.T) {
 	}
 	if n == 0 {
 		t.Error("no received frames in the recordings")
+	}
+}
+
+// After an error the next chunk may start partway through a frame, and its
+// first bytes may look like a believable length. The reassembler must not
+// hold everything after it waiting for that length; it finds the next frame.
+func TestReassembleResyncsAfterAMisalignedChunk(t *testing.T) {
+	status := mustHex(t, "18000000040000c800020100008000000a06080010005000")
+	var r Reassembler
+	// The tail of some frame: "10 00 00 00" reads as length 16, but the byte
+	// after it (0x80) is not a packet type.
+	junk := mustHex(t, "1000000080000000")
+	fs, _ := r.Push(append(append([]byte{}, junk...), status...))
+	var got []Frame
+	got = append(got, fs...)
+	more, _ := r.Push(mustHex(t, "07000000050000"))
+	got = append(got, more...)
+	if len(got) != 2 || got[0].Code != 0xC8 || got[1].Type != 5 {
+		t.Fatalf("frames after misaligned junk: %+v", got)
+	}
+}
+
+func TestReassembleRejectsShortMessage(t *testing.T) {
+	// A type-4 frame shorter than its 12-byte header cannot be a message.
+	var r Reassembler
+	fs, _ := r.Push(append(mustHex(t, "08000000040000c8"), mustHex(t, "07000000050000")...))
+	if len(fs) != 1 || fs[0].Type != 5 {
+		t.Fatalf("frames %+v", fs)
 	}
 }

@@ -46,6 +46,7 @@ const (
 	typeMessage   = 0x04
 	typeKeepAlive = 0x05
 	typeSync      = 0x06
+	typeUnknown9  = 0x09 // seen once after the handshake; meaning unknown
 )
 
 const (
@@ -109,32 +110,57 @@ func Chunks(frame []byte) [][]byte {
 // Reassembler joins notification chunks into frames using the length prefix.
 type Reassembler struct{ buf []byte }
 
-// Push adds a chunk and returns every frame it completes. On a bad length it
-// drops what it holds and returns an error.
+// Push adds a chunk and returns every frame it completes. A frame start
+// that cannot be real (a bad length, an unknown type, or a message shorter
+// than its header) is skipped a byte at a time until the stream lines up
+// again; Push then also returns an error saying bytes were dropped.
 func (r *Reassembler) Push(chunk []byte) ([]Frame, error) {
 	r.buf = append(r.buf, chunk...)
 	var out []Frame
+	dropped := 0
 	for len(r.buf) >= 4 {
 		n := int(binary.LittleEndian.Uint32(r.buf))
-		if n < 5 || n > maxFrameLen {
-			r.buf = nil
-			return out, fmt.Errorf("insta360: bad frame length %d", n)
+		if !plausibleLength(n) || (len(r.buf) >= 5 && !plausibleStart(r.buf[4], n)) {
+			r.buf = r.buf[1:]
+			dropped++
+			continue
 		}
 		if len(r.buf) < n {
 			break
 		}
 		f, err := decode(r.buf[4:n])
-		r.buf = r.buf[n:]
 		if err != nil {
-			r.buf = nil
-			return out, err
+			r.buf = r.buf[1:]
+			dropped++
+			continue
 		}
+		r.buf = r.buf[n:]
 		out = append(out, f)
 	}
 	if len(r.buf) == 0 {
 		r.buf = nil
 	}
+	if dropped > 0 {
+		return out, fmt.Errorf("insta360: dropped %d bytes to find the next frame", dropped)
+	}
 	return out, nil
+}
+
+func plausibleLength(n int) bool { return n >= 5 && n <= maxFrameLen }
+
+// plausibleStart checks the packet type against the frame's length.
+func plausibleStart(typ byte, n int) bool {
+	switch typ {
+	case typeMessage:
+		return n >= 4+headerLen
+	case typeKeepAlive:
+		return n == 7
+	case typeSync:
+		return n == 7+len(syncMagic)
+	case typeUnknown9:
+		return n <= 64
+	}
+	return false
 }
 
 func decode(p []byte) (Frame, error) {

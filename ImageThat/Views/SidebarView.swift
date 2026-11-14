@@ -75,7 +75,7 @@ public struct SidebarView: View {
     /// Shown while a camera is in reach, or when Bluetooth needs attention.
     @ViewBuilder
     private var camerasSection: some View {
-        if !cameras.cameras.isEmpty || cameras.bluetoothProblem != nil {
+        if !cameras.cameras.isEmpty || cameras.bluetoothProblem != nil || !cameras.bluetoothOn {
             Section("Cameras") {
                 ForEach(cameras.cameras) { camera in
                     Button {
@@ -96,6 +96,14 @@ public struct SidebarView: View {
                     Text(problem)
                         .font(.system(size: 11))
                         .foregroundStyle(Glass.label)
+                        .padding(.horizontal, 6)
+                }
+                if cameras.cameras.isEmpty {
+                    // Without Bluetooth a camera is found on its own Wi-Fi.
+                    Button("Find Camera on Wi-Fi") { cameras.watchWiFi(true) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.accentColor)
                         .padding(.horizontal, 6)
                 }
             }

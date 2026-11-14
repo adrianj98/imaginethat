@@ -54,6 +54,30 @@ func (o *OSC) Reachable(ctx context.Context) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
+// Info reads /osc/info: the camera's model and serial number. ok is false
+// when the camera does not answer within a second.
+func (o *OSC) Info(ctx context.Context) (model, serial string, ok bool) {
+	ctx, cancel := context.WithTimeout(ctx, reachableTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, o.Base+"/osc/info", nil)
+	if err != nil {
+		return "", "", false
+	}
+	resp, err := o.HTTP.Do(req)
+	if err != nil {
+		return "", "", false
+	}
+	defer resp.Body.Close()
+	var info struct {
+		Model        string `json:"model"`
+		SerialNumber string `json:"serialNumber"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&info) != nil {
+		return "", "", false
+	}
+	return info.Model, info.SerialNumber, true
+}
+
 type oscReply struct {
 	State   string          `json:"state"`
 	Results json.RawMessage `json:"results"`

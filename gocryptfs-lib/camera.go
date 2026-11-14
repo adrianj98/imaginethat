@@ -248,3 +248,14 @@ func CameraSetBluetooth(on C.int) {
 		c.SetBluetooth(on != 0)
 	}
 }
+
+// CameraWatchWiFi checks the camera's Wi-Fi every few seconds while on (1),
+// so the app sees it joined or left, and finds a camera reachable only on
+// Wi-Fi. The app turns it on while a camera panel is showing.
+//
+//export CameraWatchWiFi
+func CameraWatchWiFi(on C.int) {
+	if c := cameras.Load(); c != nil {
+		c.WatchWiFi(on != 0)
+	}
+}

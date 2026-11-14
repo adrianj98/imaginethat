@@ -14,6 +14,9 @@ enum CameraTest {
         private var _scanning: String?
         private var _writes: [UUID: Data] = [:]
         private var _connects: [UUID] = []
+        private var _activated = false
+        var activated: Bool { lock.withLock { _activated } }
+        func activate() { lock.withLock { _activated = true } }
         private var _disconnects: [UUID] = []
         var answer = true
         /// Serial, so replies go out whole and in order, as notifications do.
@@ -83,11 +86,19 @@ enum CameraTest {
         let central = FakeCentral()
         let bridge = CameraBridge(central: central)
         do {
-            try bridge.start(bluetooth: true)
+            try bridge.start(bluetooth: false)
         } catch {
             check("CameraBridge starts", false, "\(error)")
             return
         }
+        check("Bluetooth switched off never starts the radio", !central.activated)
+        central.setState(.unauthorized)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        check("Bluetooth switched off shows no Bluetooth problem", await eventually { bridge.bluetoothProblem == nil },
+              "\(String(describing: bridge.bluetoothProblem))")
+        check("Bluetooth switched off does not scan", central.scanning == nil)
+        bridge.setBluetooth(true)
+        check("switching Bluetooth on starts the radio", central.activated)
 
         central.setState(.poweredOn)
         check("scans for the camera service from Go's spec", central.scanning == "be80", "\(String(describing: central.scanning))")
@@ -195,6 +206,9 @@ enum CameraTest {
         let joinError = SourceError(code: "wifi_not_joined", message: "insta360: join the camera's Wi-Fi")
         check("wifi_not_joined names the network", CameraPanelModel(camera: status()).message(for: joinError)
               == "Join the Wi-Fi network named X5 3SE4WG.OSC on your Mac")
+        check("busy is a known code", SourceError(parsing: "busy: insta360: still answering").code == "busy")
+        check("busy reads in plain words", CameraPanelModel(camera: status()).message(for: SourceError(code: "busy", message: ""))
+              == "The camera is still answering the last press.")
         let other = SourceError(code: "timeout", message: "insta360: no reply from the camera")
         check("other errors read as the camera said", CameraPanelModel(camera: status()).message(for: other)
               == "The camera did not answer.", CameraPanelModel(camera: status()).message(for: other))

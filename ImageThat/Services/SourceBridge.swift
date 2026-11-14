@@ -30,7 +30,7 @@ public struct SourceError: LocalizedError, Equatable, Sendable {
         "wrong_access_password", "wrong_password", "cert_mismatch", "no_config", "not_found", "exists",
         "invalid_path", "closed", "locked", "read_only", "forbidden", "cancelled", "not_connected", "auth",
         "unsupported", "bluetooth_off", "no_route", "wifi_not_joined", "timeout", "unreachable", "rejected",
-        "not_allowed",
+        "not_allowed", "busy",
     ]
 }
 

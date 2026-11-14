@@ -105,6 +105,8 @@ public final class CameraBridge: ObservableObject, @unchecked Sendable {
 
     @Published public private(set) var cameras: [CameraStatus] = []
     @Published public private(set) var bluetoothProblem: String?
+    /// Bluetooth control as switched in Settings.
+    @Published public private(set) var bluetoothOn = false
 
     private let central: CameraCentral
     private var link: CameraLink?
@@ -127,7 +129,9 @@ public final class CameraBridge: ObservableObject, @unchecked Sendable {
         link.bridge = self
         self.link = link
         central.delegate = link
-        (central as? CoreBluetoothCentral)?.activate()
+        DispatchQueue.main.async { self.bluetoothOn = bluetooth }
+        // Bluetooth control off: the radio is never started, so macOS never asks.
+        if bluetooth { central.activate() }
     }
 
     // MARK: Link → Go
@@ -156,9 +160,9 @@ public final class CameraBridge: ObservableObject, @unchecked Sendable {
         }
     }
 
-    func radioChanged(_ state: CameraRadioState) {
+    func radioChanged(_ state: CameraRadioState, enabled: Bool) {
         let problem: String?
-        switch state {
+        switch enabled ? state : .unknown {
         case .unauthorized: problem = "Allow Bluetooth for ImageThat in System Settings to control your camera."
         case .poweredOff: problem = "Turn on Bluetooth to control your camera."
         case .unsupported: problem = "This Mac has no Bluetooth."
@@ -221,11 +225,18 @@ public final class CameraBridge: ObservableObject, @unchecked Sendable {
 
     /// Bluetooth control on or off. Off disconnects every camera.
     public func setBluetooth(_ on: Bool) {
+        DispatchQueue.main.async { self.bluetoothOn = on }
         link?.setEnabled(on)
         linkCalls.async { [self] in
             CameraSetBluetooth(on ? 1 : 0)
             refresh()
         }
+    }
+
+    /// Checks the camera's Wi-Fi every few seconds while on, so a join or a
+    /// camera reachable only on Wi-Fi shows up without a command.
+    public func watchWiFi(_ on: Bool) {
+        calls.async { CameraWatchWiFi(on ? 1 : 0) }
     }
 
     // MARK: Plumbing

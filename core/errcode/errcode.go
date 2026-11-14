@@ -41,6 +41,7 @@ const (
 	Unreachable   = "unreachable"
 	Rejected      = "rejected"
 	NotAllowed    = "not_allowed"
+	Busy          = "busy"
 )
 
 // Code returns err's code, or "" for an error without one.
@@ -92,6 +93,8 @@ func Code(err error) string {
 		return Rejected
 	case errors.Is(err, insta360.ErrNotAllowed):
 		return NotAllowed
+	case errors.Is(err, insta360.ErrBusy):
+		return Busy
 	case errors.Is(err, insta360.ErrNotFound):
 		return NotFound
 	}

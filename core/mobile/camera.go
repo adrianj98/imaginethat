@@ -23,6 +23,14 @@ type CameraListener interface {
 	OnEvent(kind, id string)
 }
 
+// SocketBinder binds a socket Go opened to the camera's Wi-Fi network
+// (Kotlin: Network.bindSocket). Go's sockets do not follow the process's
+// bound network, so every socket to the camera comes through here first.
+// Return nil and do nothing when the camera's network is not joined.
+type SocketBinder interface {
+	Bind(fd int64) error
+}
+
 // Cameras is the camera list (core/camera/insta360) for Android. Results are
 // JSON; errors carry the codes of core/errcode ("bluetooth_off: ...").
 type Cameras struct {
@@ -30,18 +38,25 @@ type Cameras struct {
 }
 
 // NewCameras makes the camera list. bluetooth is false when Bluetooth control
-// is switched off.
-func NewCameras(bluetooth bool, l CameraListener) *Cameras {
-	return newCameras(bluetooth, l, insta360.DefaultOSCBase)
+// is switched off; binder may be nil.
+func NewCameras(bluetooth bool, l CameraListener, binder SocketBinder) *Cameras {
+	return newCameras(bluetooth, l, binder, insta360.DefaultOSCBase)
 }
 
-func newCameras(bluetooth bool, l CameraListener, oscBase string) *Cameras {
-	emit := func(insta360.Event) {}
+func newCameras(bluetooth bool, l CameraListener, binder SocketBinder, oscBase string) *Cameras {
+	o := insta360.Options{Bluetooth: bluetooth, OSCBase: oscBase}
 	if l != nil {
-		emit = func(e insta360.Event) { l.OnEvent(e.Kind, e.ID) }
+		o.Emit = func(e insta360.Event) { l.OnEvent(e.Kind, e.ID) }
 	}
-	return &Cameras{c: insta360.New(insta360.Options{Bluetooth: bluetooth, OSCBase: oscBase, Emit: emit})}
+	if binder != nil {
+		o.SocketControl = func(fd uintptr) error { return binder.Bind(int64(fd)) }
+	}
+	return &Cameras{c: insta360.New(o)}
 }
+
+// WatchWiFi checks the camera's Wi-Fi every few seconds while on; turn it
+// on while the camera screen is showing.
+func (c *Cameras) WatchWiFi(on bool) { c.c.WatchWiFi(on) }
 
 func jsonOf(v any) string {
 	raw, _ := json.Marshal(v)

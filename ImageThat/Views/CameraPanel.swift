@@ -50,6 +50,7 @@ public struct CameraPanelModel {
         case "unreachable": return "The camera is out of reach."
         case "rejected": return "The camera refused that."
         case "bluetooth_off": return "Bluetooth control is off in Settings."
+        case "busy": return "The camera is still answering the last press."
         default: return e.message
         }
     }
@@ -73,7 +74,11 @@ struct CameraPanel: View {
         if let camera {
             content(CameraPanelModel(camera: camera))
                 .task(id: camera.wifi) { await loadSettings() }
-                .onDisappear { stopPreview() }
+                .onAppear { cameras.watchWiFi(true) }
+                .onDisappear {
+                    stopPreview()
+                    cameras.watchWiFi(false)
+                }
         } else {
             Text("This camera is out of reach.")
                 .foregroundStyle(.secondary)

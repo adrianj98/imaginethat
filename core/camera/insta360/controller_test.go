@@ -327,3 +327,169 @@ func TestStatusQueryDoesNotOverrideNewerState(t *testing.T) {
 		t.Errorf("a late idle status reply undid the start: %+v", st)
 	}
 }
+
+// Two presses before the first is answered send one command, not two.
+func TestShutterNeverSentTwice(t *testing.T) {
+	c, _, _ := testCameras(t, true, nil)
+	id := "X5 3SE4WG"
+	l := &fakeLink{}
+	var deliver sync.Mutex
+	l.onWrite = func(f []byte) {
+		if len(f) < 16 || f[4] != typeMessage {
+			return
+		}
+		r := append([]byte(nil), f...)
+		r[7], r[8] = byte(StatusOK), 0
+		go func() {
+			time.Sleep(80 * time.Millisecond)
+			deliver.Lock()
+			defer deliver.Unlock()
+			for _, ch := range Chunks(r) {
+				c.Deliver(id, Spec().Notify, ch)
+			}
+		}()
+	}
+	if _, err := c.Attach(id, l); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(120 * time.Millisecond) // let the attach-time status query finish
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() { errs <- c.Shutter(context.Background(), id, "start") }()
+	}
+	var ok, busy int
+	for i := 0; i < 2; i++ {
+		switch err := <-errs; {
+		case err == nil:
+			ok++
+		case errors.Is(err, ErrBusy):
+			busy++
+		default:
+			t.Errorf("Shutter: %v", err)
+		}
+	}
+	starts := 0
+	for _, f := range l.messages() {
+		if f[4] == typeMessage && Code(f[7]) == StartCapture {
+			starts++
+		}
+	}
+	if ok != 1 || busy != 1 || starts != 1 {
+		t.Errorf("ok %d, busy %d, START frames %d; want 1, 1, 1", ok, busy, starts)
+	}
+	// Once answered, the next press goes through.
+	if err := c.Shutter(context.Background(), id, "stop"); err != nil {
+		t.Errorf("Shutter after the first finished: %v", err)
+	}
+}
+
+// With the camera's Wi-Fi joined and no Bluetooth, the watcher lists the
+// camera under its Bluetooth name, so Wi-Fi controls are reachable.
+func TestWatchFindsAWiFiOnlyCamera(t *testing.T) {
+	c, s, ev := testCameras(t, false, map[string]string{"camera.takePicture": `{"state":"done"}`})
+	c.wifiEvery = 20 * time.Millisecond
+	c.WatchWiFi(true)
+	waitFor(t, "a Wi-Fi camera", func() bool { l := c.List(); return len(l) == 1 && l[0].WiFi })
+	st := c.List()[0]
+	if st.ID != "X5 3SE4WG" || st.Bluetooth {
+		t.Errorf("Wi-Fi camera %+v", st)
+	}
+	if err := c.Shutter(context.Background(), st.ID, "photo"); err != nil {
+		t.Errorf("photo on the Wi-Fi camera: %v", err)
+	}
+	if !strings.Contains(strings.Join(s.bodies, " "), "camera.takePicture") {
+		t.Errorf("OSC requests %q", s.bodies)
+	}
+	if ev.count() == 0 {
+		t.Error("no event")
+	}
+	c.WatchWiFi(false)
+}
+
+// A camera on Bluetooth notices its Wi-Fi being joined without any command.
+func TestWatchMarksWiFiOnAttachedCamera(t *testing.T) {
+	c, _, _ := testCameras(t, true, map[string]string{})
+	c.wifiEvery = 20 * time.Millisecond
+	id, _ := c.Attach("X5 3SE4WG", answering(c, "X5 3SE4WG", nil))
+	c.WatchWiFi(true)
+	defer c.WatchWiFi(false)
+	waitFor(t, "Wi-Fi on the attached camera", func() bool { st, _ := c.Status(id); return st.WiFi && st.Bluetooth })
+	if n := len(c.List()); n != 1 {
+		t.Errorf("%d cameras, want the one attached", n)
+	}
+}
+
+// A camera that lost Bluetooth stays listed while its Wi-Fi answers, and
+// goes once neither link does.
+func TestCameraKeptWhileOnWiFi(t *testing.T) {
+	ev := &events{}
+	s := &oscServer{replies: map[string]string{}}
+	srv := httptest.NewServer(http.HandlerFunc(s.handler))
+	c := New(Options{Bluetooth: true, OSCBase: srv.URL, Emit: ev.emit})
+	c.newBLE = func(l Link, note func(Frame), log func(string)) *BLE {
+		b := fastBLE(l, note, log)
+		b.silentAfter = time.Hour
+		return b
+	}
+	c.goneAfter, c.wifiEvery = 50*time.Millisecond, 20*time.Millisecond
+	defer c.Close()
+	id, _ := c.Attach("X5 3SE4WG", answering(c, "X5 3SE4WG", nil))
+	c.WatchWiFi(true)
+	defer c.WatchWiFi(false)
+	waitFor(t, "Wi-Fi", func() bool { st, _ := c.Status(id); return st.WiFi })
+	c.Detached(id, nil)
+	time.Sleep(120 * time.Millisecond)
+	if l := c.List(); len(l) != 1 {
+		t.Fatalf("camera on Wi-Fi dropped: %+v", l)
+	}
+	srv.Close()
+	waitFor(t, "the camera to go", func() bool { return len(c.List()) == 0 })
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Every socket to the camera's Wi-Fi goes through the app's socket hook, so
+// Android can bind it to the camera's network.
+func TestSocketControlUsedForOSC(t *testing.T) {
+	s := &oscServer{replies: map[string]string{"camera.getOptions": optionsReply}}
+	srv := httptest.NewServer(http.HandlerFunc(s.handler))
+	defer srv.Close()
+	var mu sync.Mutex
+	var fds []uintptr
+	c := New(Options{OSCBase: srv.URL, SocketControl: func(fd uintptr) error {
+		mu.Lock()
+		defer mu.Unlock()
+		fds = append(fds, fd)
+		return nil
+	}})
+	defer c.Close()
+	if _, err := c.Settings(context.Background(), "x"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(fds) == 0 || fds[0] == 0 {
+		t.Errorf("socket hook calls %v", fds)
+	}
+}
+
+// A hook that refuses fails the request instead of going out another way.
+func TestSocketControlRefusalFailsTheRequest(t *testing.T) {
+	s := &oscServer{replies: map[string]string{}}
+	srv := httptest.NewServer(http.HandlerFunc(s.handler))
+	defer srv.Close()
+	c := New(Options{OSCBase: srv.URL, SocketControl: func(uintptr) error { return errors.New("no camera network") }})
+	defer c.Close()
+	if err := c.PreviewStart("x"); !errors.Is(err, ErrWiFiNotJoined) {
+		t.Errorf("PreviewStart with a refusing hook: %v", err)
+	}
+}

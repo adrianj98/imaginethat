@@ -153,7 +153,7 @@ extern void SourceFree(char* s);
 // by the app and freed by Go. char* results are {"ok":...} or
 // {"error":"<code>: ..."} and are freed with SourceFree. Error codes:
 // bluetooth_off, no_route, wifi_not_joined, timeout, unreachable, rejected,
-// not_allowed, not_found.
+// not_allowed, not_found, busy (a shutter press is still unanswered).
 
 typedef char* (*CameraLinkWriteFn)(void* ctx, int64_t link, const char* chr, const void* data, int64_t size);
 typedef DecryptResult (*CameraLinkReadFn)(void* ctx, int64_t link, const char* chr);
@@ -188,5 +188,7 @@ extern void CameraPreviewStop(const char* id);
 // The latest preview JPEG; size 0 when there is none yet.
 extern DecryptResult CameraPreviewFrame(const char* id);
 extern void CameraSetBluetooth(int on);
+// Check the camera's Wi-Fi every few seconds while on; on while a panel shows.
+extern void CameraWatchWiFi(int on);
 
 #endif

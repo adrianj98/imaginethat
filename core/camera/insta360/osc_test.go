@@ -24,7 +24,7 @@ type oscServer struct {
 func (s *oscServer) handler(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/osc/info":
-		fmt.Fprint(w, `{"manufacturer":"Arashi Vision","model":"Insta360 X5"}`)
+		fmt.Fprint(w, `{"manufacturer":"Arashi Vision","model":"Insta360 X5","serialNumber":"IAHYA2503SE4WG"}`)
 		return
 	case "/osc/commands/execute":
 	default:

@@ -211,3 +211,11 @@ func tCamSet(answer uint16, failWrite bool) {
 	defer tCam.Unlock()
 	tCam.answer, tCam.failWrite = answer, failWrite
 }
+
+func tCameraWatchWiFi(on bool) {
+	v := C.int(0)
+	if on {
+		v = 1
+	}
+	CameraWatchWiFi(v)
+}
