@@ -854,3 +854,12 @@ An independent review of all ten commits found no critical problems. It raised t
 - **Deferred, the review's minors:** the stall error says "remote: remote:"; a Drive upload cancelled during its last request can leave a hidden temp file until the 24 h sweep; `TestUploadSurvivesAPausingSource`'s 100 ms limit may flake on a loaded CI machine; `FailClose` counts a writer's failed Close twice; the restart scenario accepts any one leftover file and calls `t` from a goroutine; `Stall` with `For: 0` doesn't stall; the timer can fire just as a Write finishes (harmless).
 - **Checked:** the whole fault table under `-race` three times in a row; `make core-test` and `make web-test` pass.
 - **Pull at the user's request:** `git pull` on main was already up to date. Main had been pushed with the zoom/fullscreen merge and all the fault-harness commits up to d0cb75a.
+
+## 2026-11-13 — Piece 2 planned: every copy in Go, verified
+User request: "lets do this next steps". Design settled in chat, and the user chose to skip a written spec:
+- **Verification (user asked how rsync does it):** I explained that rsync compares whole-file checksums of sender and receiver, resends once, and never re-reads the destination. The user chose "rsync-style plus read-back". Hashing the source during the copy can't catch a source that reads wrong, so the check re-reads the source as well as reading back the destination.
+- **Re-runs:** "Compare contents, then skip". After "can we do a quick content compare", sampled (64 KiB samples) for the skip decision only; every new copy still gets the full check.
+- **"why this exist 4. The Mac's Swift-only copy paths":** the engine can only write into vaults, so exports to plain folders, plain Google Drive and server-decrypt servers ran in Swift. The user first chose to move plain folders into Go, then said "everything should be in go". That sets aside the CLAUDE.md rule against replacing working systems, at the user's direct request, and is recorded in the plan.
+- **Staging:** one plan, built in order. **docs/superpowers/plans/2026-11-13-copies-in-go-with-verification.md (new):** 8 tasks.
+- **"pull main" (twice):** already up to date both times. Local main is 3 commits ahead of origin: my review fixes plus another session's clipboard-copy feature and its merge.
+- **No code changed.**
