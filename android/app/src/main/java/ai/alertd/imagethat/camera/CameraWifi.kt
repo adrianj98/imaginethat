@@ -1,0 +1,53 @@
+package ai.alertd.imagethat.camera
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiNetworkSpecifier
+
+/**
+ * Joins the camera's own Wi-Fi and routes the app's traffic through it, so
+ * Go's HTTP reaches the camera at 192.168.42.1. The password is used for
+ * this request only and never stored.
+ */
+class CameraWifi(context: Context) {
+    private val cm = context.getSystemService(ConnectivityManager::class.java)
+    private var callback: ConnectivityManager.NetworkCallback? = null
+
+    val joined: Boolean get() = callback != null
+
+    fun join(ssid: String, password: String, onResult: (ok: Boolean) -> Unit) {
+        leave()
+        val spec = WifiNetworkSpecifier.Builder().setSsid(ssid).setWpa2Passphrase(password).build()
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .setNetworkSpecifier(spec)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                cm.bindProcessToNetwork(network)
+                onResult(true)
+            }
+            override fun onUnavailable() {
+                callback = null
+                onResult(false)
+            }
+            override fun onLost(network: Network) {
+                cm.bindProcessToNetwork(null)
+            }
+        }
+        callback = cb
+        cm.requestNetwork(request, cb)
+    }
+
+    /** Unbinds the app from the camera's network. */
+    fun leave() {
+        val cb = callback ?: return
+        callback = null
+        cm.bindProcessToNetwork(null)
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+}
