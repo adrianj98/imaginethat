@@ -36,7 +36,7 @@ internal fun bleId(uuid: UUID): String {
 class AndroidCameraRadio(private val context: Context) : CameraRadio {
     private val manager = context.getSystemService(BluetoothManager::class.java)
     private var scanCallback: ScanCallback? = null
-    private val gatts = ConcurrentHashMap<String, BluetoothGatt>()
+    private val sessions = ConcurrentHashMap<String, GattSession>()
 
     override fun permissionsGranted(): Boolean = requiredPermissions().all {
         context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
@@ -69,33 +69,54 @@ class AndroidCameraRadio(private val context: Context) : CameraRadio {
     override fun connect(address: String, spec: LinkSpec, events: RadioEvents) {
         if (!permissionsGranted()) return
         val device = manager?.adapter?.getRemoteDevice(address) ?: return
-        val gatt = device.connectGatt(context, false, GattSession(spec, events), BluetoothDevice.TRANSPORT_LE)
-        gatts[address] = gatt
+        // Registered before connectGatt, so a callback that comes at once finds it.
+        val session = GattSession(address, spec, events)
+        sessions[address] = session
+        session.gatt = device.connectGatt(context, false, session, BluetoothDevice.TRANSPORT_LE)
     }
 
     override fun disconnect(address: String) {
-        gatts[address]?.takeIf { permissionsGranted() }?.disconnect()
+        val session = sessions[address] ?: return
+        if (session.connected) {
+            session.gatt?.takeIf { permissionsGranted() }?.disconnect()
+        } else {
+            // Never connected: Android may never report a disconnect, so close it now.
+            session.end("cancelled")
+        }
     }
 
     /** One connection: finds the characteristics, turns on notifications, and runs writes one at a time. */
-    private inner class GattSession(private val spec: LinkSpec, private val events: RadioEvents) :
-        BluetoothGattCallback(), ByteLink {
-        private var gatt: BluetoothGatt? = null
+    private inner class GattSession(
+        private val address: String,
+        private val spec: LinkSpec,
+        private val events: RadioEvents,
+    ) : BluetoothGattCallback(), ByteLink {
+        @Volatile var gatt: BluetoothGatt? = null
+        @Volatile var connected = false
+        private val ended = java.util.concurrent.atomic.AtomicBoolean(false)
         private val chars = HashMap<String, BluetoothGattCharacteristic>()
         private val op = Semaphore(1) // GATT allows one operation at a time
         private val done = Semaphore(0)
         @Volatile private var lastRead: ByteArray? = null
         @Volatile private var ok = false
 
+        /** Closes the GATT client once and reports the end once. */
+        fun end(reason: String) {
+            if (!ended.compareAndSet(false, true)) return
+            connected = false
+            sessions.remove(address, this)
+            gatt?.close()
+            done.release() // free any waiting operation
+            events.onDisconnected(reason)
+        }
+
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             gatt = g
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                connected = true
                 g.requestMtu(64)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                gatts.values.remove(g)
-                g.close()
-                done.release() // free any waiting write
-                events.onDisconnected("disconnected (status $status)")
+                end("disconnected (status $status)")
             }
         }
 
@@ -174,7 +195,7 @@ class AndroidCameraRadio(private val context: Context) : CameraRadio {
                     @Suppress("DEPRECATION")
                     g.writeCharacteristic(ch)
                 }
-                if (!started || !done.tryAcquire(2, TimeUnit.SECONDS) || !ok) throw IllegalStateException("write failed")
+                if (!started || !awaitCompletion() || !ok) throw IllegalStateException("write failed")
             } finally {
                 op.release()
             }
@@ -187,11 +208,22 @@ class AndroidCameraRadio(private val context: Context) : CameraRadio {
             try {
                 done.drainPermits()
                 lastRead = null
-                if (!g.readCharacteristic(ch) || !done.tryAcquire(2, TimeUnit.SECONDS)) throw IllegalStateException("read failed")
+                if (!g.readCharacteristic(ch) || !awaitCompletion()) throw IllegalStateException("read failed")
                 return lastRead ?: throw IllegalStateException("read failed")
             } finally {
                 op.release()
             }
+        }
+
+        /**
+         * Waits for the operation's callback. On a timeout the GATT state is
+         * unknown, and a late callback could answer the next operation, so the
+         * connection is dropped; the camera is found and connected again.
+         */
+        private fun awaitCompletion(): Boolean {
+            if (done.tryAcquire(2, TimeUnit.SECONDS)) return !ended.get()
+            gatt?.disconnect()
+            return false
         }
 
         override fun close() {

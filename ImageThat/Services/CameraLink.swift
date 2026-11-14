@@ -94,7 +94,12 @@ final class CameraLink: CameraCentralDelegate, @unchecked Sendable {
             connecting.insert(peripheral)
             return true
         }
-        if go { central.connect(peripheral, spec: spec) }
+        guard go else { return }
+        central.connect(peripheral, spec: spec)
+        DispatchQueue.global().asyncAfter(deadline: .now() + CameraBridge.connectTimeout) { [weak self] in
+            guard let self, self.lock.withLock({ self.connecting.remove(peripheral) != nil }) else { return }
+            self.central.disconnect(peripheral)
+        }
     }
 
     func ready(_ peripheral: UUID, name: String) {

@@ -493,3 +493,60 @@ func TestSocketControlRefusalFailsTheRequest(t *testing.T) {
 		t.Errorf("PreviewStart with a refusing hook: %v", err)
 	}
 }
+
+// A camera that goes silent is marked off Bluetooth by the controller itself,
+// without waiting for the platform to report the drop.
+func TestSilentCameraLeavesBluetooth(t *testing.T) {
+	c, _, _ := testCameras(t, true, nil)
+	c.newBLE = func(l Link, note func(Frame), log func(string)) *BLE {
+		b := fastBLE(l, note, log)
+		b.silentAfter = 60 * time.Millisecond
+		return b
+	}
+	l := &fakeLink{} // never sends anything back
+	id, err := c.Attach("X5 3SE4WG", l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the silent camera to leave Bluetooth", func() bool { st, _ := c.Status(id); return !st.Bluetooth })
+	l.mu.Lock()
+	closed := l.closed
+	l.mu.Unlock()
+	if !closed {
+		t.Error("link not closed")
+	}
+}
+
+// A preview nobody reads frames from stops by itself, so a screen that went
+// away without stopping it does not leave the stream running.
+func TestUnwatchedPreviewStops(t *testing.T) {
+	c, _, _ := testCameras(t, true, map[string]string{})
+	c.previewIdle = 80 * time.Millisecond
+	if err := c.PreviewStart("x"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the unread preview to stop", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.preview == nil
+	})
+}
+
+// A preview that dies clears its last frame and says why on the camera.
+func TestDeadPreviewClearsFrameAndReports(t *testing.T) {
+	s := &oscServer{replies: map[string]string{}}
+	srv := httptest.NewServer(http.HandlerFunc(s.handler))
+	c := New(Options{Bluetooth: true, OSCBase: srv.URL})
+	defer c.Close()
+	id, _ := c.Attach("X5 3SE4WG", answering(c, "X5 3SE4WG", nil))
+	if err := c.PreviewStart(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "a frame", func() bool { return c.PreviewFrame(id) != nil })
+	srv.CloseClientConnections()
+	srv.Close()
+	waitFor(t, "the dead preview to clear", func() bool { return c.PreviewFrame(id) == nil })
+	if st, _ := c.Status(id); !strings.Contains(st.Error, "Live preview stopped") {
+		t.Errorf("status error %q", st.Error)
+	}
+}

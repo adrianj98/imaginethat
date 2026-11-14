@@ -96,6 +96,7 @@ type Cameras struct {
 	goneAfter   time.Duration
 	batteryEach time.Duration
 	wifiEvery   time.Duration
+	previewIdle time.Duration // a preview nobody reads for this long stops
 
 	mu        sync.Mutex
 	shooting  map[string]bool // cameras with a shutter command in flight
@@ -104,6 +105,8 @@ type Cameras struct {
 	preview   context.CancelFunc
 	frame     []byte
 	watchStop chan struct{} // set while WatchWiFi is on
+	previewID string
+	lastRead  time.Time // when the app last asked for a preview frame
 }
 
 // New makes the camera list.
@@ -131,7 +134,7 @@ func New(o Options) *Cameras {
 	}
 	return &Cameras{
 		osc: osc, emit: o.Emit, log: o.Log,
-		newBLE: NewBLE, goneAfter: 30 * time.Second, batteryEach: time.Minute, wifiEvery: 3 * time.Second,
+		newBLE: NewBLE, goneAfter: 30 * time.Second, batteryEach: time.Minute, wifiEvery: 3 * time.Second, previewIdle: 5 * time.Second,
 		bluetooth: o.Bluetooth, cams: map[string]*camera{}, shooting: map[string]bool{},
 	}
 }
@@ -159,10 +162,14 @@ func (c *Cameras) Attach(name string, l Link) (string, error) {
 		}
 	}
 	cam.link = l
-	cam.ble = c.newBLE(l, func(f Frame) { c.note(id, f) }, c.log)
+	b := c.newBLE(l, func(f Frame) { c.note(id, f) }, c.log)
+	// A session that ends by itself (a silent camera) takes the camera off
+	// Bluetooth without waiting for the app to report the drop.
+	b.onDetach = func() { c.sessionEnded(id, b) }
+	cam.ble = b
 	cam.st.Bluetooth, cam.st.Error, cam.detachedAt = true, "", time.Time{}
 	cam.stopBatt = make(chan struct{})
-	b, stop := cam.ble, cam.stopBatt
+	stop := cam.stopBatt
 	c.mu.Unlock()
 
 	if err := b.Start(); err != nil {
@@ -264,6 +271,22 @@ func (c *Cameras) Detached(id string, err error) {
 		return
 	}
 	cam.ble.Detached(err)
+	c.dropSessionLocked(id, cam)
+}
+
+// sessionEnded is the BLE session telling the list it ended by itself.
+func (c *Cameras) sessionEnded(id string, b *BLE) {
+	c.mu.Lock()
+	cam := c.cams[id]
+	if cam == nil || cam.ble != b {
+		c.mu.Unlock()
+		return
+	}
+	c.dropSessionLocked(id, cam)
+}
+
+// dropSessionLocked marks cam off Bluetooth. Called with c.mu held; unlocks it.
+func (c *Cameras) dropSessionLocked(id string, cam *camera) {
 	close(cam.stopBatt)
 	cam.ble, cam.link, cam.stopBatt = nil, nil, nil
 	cam.st.Bluetooth = false
@@ -440,6 +463,8 @@ func (c *Cameras) WiFiOn(ctx context.Context, id string) error {
 }
 
 // PreviewStart starts the live preview; PreviewFrame returns its latest JPEG.
+// A preview nobody reads frames from for previewIdle stops by itself, and one
+// that dies clears its frame and says why in the camera's status.
 func (c *Cameras) PreviewStart(id string) error {
 	if !c.wifi(context.Background(), id) {
 		return ErrWiFiNotJoined
@@ -449,19 +474,61 @@ func (c *Cameras) PreviewStart(id string) error {
 	if c.preview != nil {
 		c.preview()
 	}
-	c.preview, c.frame = cancel, nil
+	c.preview, c.frame, c.previewID, c.lastRead = cancel, nil, id, time.Now()
+	if cam := c.cams[id]; cam != nil {
+		cam.st.Error = ""
+	}
+	idle := c.previewIdle
 	c.mu.Unlock()
+
+	go func() {
+		t := time.NewTicker(idle / 2)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			c.mu.Lock()
+			unread := time.Since(c.lastRead) > idle
+			c.mu.Unlock()
+			if unread {
+				c.log("preview stopped: nobody is reading it")
+				c.stopPreview(ctx)
+				return
+			}
+		}
+	}()
 	go func() {
 		err := c.osc.Preview(ctx, func(j []byte) {
 			c.mu.Lock()
 			c.frame = j
 			c.mu.Unlock()
 		})
-		if err != nil && ctx.Err() == nil {
-			c.log("preview ended: " + err.Error())
+		if ctx.Err() != nil {
+			return
 		}
+		reason := "the stream ended"
+		if err != nil {
+			reason = err.Error()
+		}
+		c.log("preview ended: " + reason)
+		c.stopPreview(ctx)
+		c.update(id, func(s *Status) { s.Error = "Live preview stopped: " + reason })
 	}()
 	return nil
+}
+
+// stopPreview stops the preview started with ctx, if it is still the current one.
+func (c *Cameras) stopPreview(ctx context.Context) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.preview == nil || ctx.Err() != nil {
+		return
+	}
+	c.preview()
+	c.preview, c.frame = nil, nil
 }
 
 // PreviewStop stops the live preview.
@@ -478,6 +545,7 @@ func (c *Cameras) PreviewStop(string) {
 func (c *Cameras) PreviewFrame(string) []byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.lastRead = time.Now()
 	return c.frame
 }
 

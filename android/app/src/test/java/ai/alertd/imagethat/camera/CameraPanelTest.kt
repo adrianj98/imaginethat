@@ -20,6 +20,13 @@ private fun cam(
 class CameraPanelTest {
     private val wifiSetting = CameraSetting("captureMode", "Mode", "", null, needsWiFi = true)
 
+    @Test
+    fun theCamerasOwnProblemIsShown() {
+        assertNull(CameraPanel(cam()).problemText)
+        val failed = cam().copy(error = "Live preview stopped: the stream ended")
+        assertEquals("Live preview stopped: the stream ended", CameraPanel(failed).problemText)
+    }
+
     @Test fun unknownBatteryShowsADash() = assertEquals("—", CameraPanel(cam()).batteryText)
     @Test fun batteryShowsAPercentage() = assertEquals("57%", CameraPanel(cam(battery = 57)).batteryText)
 
@@ -70,6 +77,7 @@ class CameraViewModelTest {
         val vm = CameraViewModel(repo, joiner, this, UnconfinedTestDispatcher(testScheduler))
         assertTrue(vm.passwordNeeded("X5 3SE4WG"))
         vm.joinWifi("X5 3SE4WG", "secret123")
+        testScheduler.advanceUntilIdle()
         assertEquals(listOf("X5 3SE4WG.OSC" to "secret123"), joiner.joins)
         assertFalse(vm.passwordNeeded("X5 3SE4WG"))
         vm.joinWifi("X5 3SE4WG", null)

@@ -102,6 +102,9 @@ private struct CameraResult<Value: Decodable>: Decodable {
 /// feeds them. `cameras` and `bluetoothProblem` change on the main thread.
 public final class CameraBridge: ObservableObject, @unchecked Sendable {
     public static let shared = CameraBridge(central: CoreBluetoothCentral())
+    /// Seconds a Bluetooth connection may take before it is given up and the
+    /// camera is tried again when next seen.
+    nonisolated(unsafe) public static var connectTimeout: TimeInterval = 15
 
     @Published public private(set) var cameras: [CameraStatus] = []
     @Published public private(set) var bluetoothProblem: String?

@@ -378,3 +378,17 @@ func TestReplayRecordedRecording(t *testing.T) {
 		}
 	})
 }
+
+// A detach between a command being queued and written stops the write, so
+// the camera never acts on a command reported as failed.
+func TestDetachBeforeSendWritesNothing(t *testing.T) {
+	l := &fakeLink{}
+	b := fastBLE(l, nil, nil)
+	b.beforeSend = func() { b.Detached(nil) }
+	if _, err := b.Do(context.Background(), StartCapture, nil); !errors.Is(err, ErrUnreachable) {
+		t.Errorf("Do: %v, want ErrUnreachable", err)
+	}
+	if n := len(l.messages()); n != 0 {
+		t.Errorf("%d command frames written after detach", n)
+	}
+}

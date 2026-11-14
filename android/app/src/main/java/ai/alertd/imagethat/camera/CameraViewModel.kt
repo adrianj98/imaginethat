@@ -72,13 +72,16 @@ class CameraViewModel(
     fun joinWifi(id: String, password: String?) {
         val ssid = panel(id).wifiName
         val pw = password ?: passwords[ssid] ?: return
+        // The result arrives on a system thread; handle it on the view model's scope.
         joiner.join(ssid, pw) { ok ->
-            if (ok) {
-                passwords[ssid] = pw
-                loadSettings(id)
-            } else {
-                passwords.remove(ssid)
-                _message.value = "Could not join $ssid."
+            scope.launch {
+                if (ok) {
+                    passwords[ssid] = pw
+                    loadSettings(id)
+                } else {
+                    passwords.remove(ssid)
+                    _message.value = "Could not join $ssid."
+                }
             }
         }
     }

@@ -25,6 +25,9 @@ public struct CameraPanelModel {
                          : String(format: "%d:%02d", s / 60, s % 60)
     }
 
+    /// A problem the camera itself reports, such as a preview that stopped.
+    public var problemText: String? { camera.error.isEmpty ? nil : camera.error }
+
     public var recordTitle: String { camera.recording ? "Stop" : "Record" }
     /// Recording goes over Bluetooth, or the camera's Wi-Fi when joined.
     public var canRecord: Bool { camera.bluetooth || camera.wifi }
@@ -94,6 +97,9 @@ struct CameraPanel: View {
                 shutter(model)
                 settingsSection(model)
                 preview(model)
+                if let problem = model.problemText {
+                    Text(problem).foregroundStyle(.orange).font(.callout)
+                }
                 if let message {
                     Text(message).foregroundStyle(.red).font(.callout)
                 }

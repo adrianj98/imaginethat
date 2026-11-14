@@ -79,10 +79,15 @@ fun CameraScreen(onBack: () -> Unit) {
             ask.launch(AndroidCameraRadio.requiredPermissions().toTypedArray())
         }
     }
+    val activity = context as? android.app.Activity
     DisposableEffect(Unit) {
         onDispose {
-            repo.stop()
-            vm.leaveWifi()
+            vm.stopPreview("")
+            // A rotation recreates the screen; stay on the camera's Wi-Fi through it.
+            if (activity?.isChangingConfigurations != true) {
+                repo.stop()
+                vm.leaveWifi()
+            }
         }
     }
 
@@ -169,6 +174,7 @@ private fun CameraCard(camera: CameraStatus, vm: CameraViewModel) {
         PillButton("Photo", { vm.shutter(camera.id, "photo") }, Modifier.weight(1f).testTag("camera-photo"),
             enabled = panel.canPhoto && !busy)
     }
+    panel.problemText?.let { ErrorText(it) }
     panel.recordHint?.let { FootnoteText(it) }
     panel.photoHint?.let { FootnoteText(it) }
 

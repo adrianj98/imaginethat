@@ -37,6 +37,12 @@ type BLE struct {
 	lastSeen time.Time
 	stop     chan struct{} // closed on detach
 	detached bool
+
+	// onDetach, if set, is called once, on its own goroutine, when the
+	// session ends for any reason (a dropped link or a silent camera).
+	onDetach func()
+	// beforeSend is a test hook run between queuing a command and writing it.
+	beforeSend func()
 }
 
 // NewBLE makes a session over l. onNote receives camera notifications and
@@ -161,10 +167,33 @@ func (b *BLE) Detached(error) {
 	close(b.stop)
 	pending := b.pending
 	b.pending = map[uint32]chan Frame{}
+	onDetach := b.onDetach
 	b.mu.Unlock()
 	for _, ch := range pending {
 		close(ch)
 	}
+	if onDetach != nil {
+		go onDetach()
+	}
+}
+
+// sendCommand writes a command frame unless the session has ended, checked
+// while holding the write lock, so nothing goes out after a detach.
+func (b *BLE) sendCommand(frame []byte) error {
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	b.mu.Lock()
+	gone := b.detached
+	b.mu.Unlock()
+	if gone {
+		return ErrUnreachable
+	}
+	for _, c := range Chunks(frame) {
+		if err := b.link.Write(Spec().Write, c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Do sends one command and waits for its reply.
@@ -193,8 +222,14 @@ func (b *BLE) Do(ctx context.Context, code Code, body []byte) (Frame, error) {
 		delete(b.pending, seq)
 		b.mu.Unlock()
 	}
-	if err := b.send(frame); err != nil {
+	if b.beforeSend != nil {
+		b.beforeSend()
+	}
+	if err := b.sendCommand(frame); err != nil {
 		forget()
+		if errors.Is(err, ErrUnreachable) {
+			return Frame{}, err
+		}
 		return Frame{}, fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	t := time.NewTimer(b.timeout)

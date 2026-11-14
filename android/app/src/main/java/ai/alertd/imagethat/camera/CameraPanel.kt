@@ -14,6 +14,9 @@ data class CameraPanel(val camera: CameraStatus) {
         return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
     }
 
+    /** A problem the camera itself reports, such as a preview that stopped. */
+    val problemText: String? get() = camera.error.ifEmpty { null }
+
     val recordTitle: String get() = if (camera.recording) "Stop" else "Record"
     /** Recording goes over Bluetooth, or the camera's Wi-Fi when joined. */
     val canRecord: Boolean get() = camera.bluetooth || camera.wifi

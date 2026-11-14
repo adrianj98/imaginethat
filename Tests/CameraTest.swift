@@ -104,11 +104,23 @@ enum CameraTest {
         check("scans for the camera service from Go's spec", central.scanning == "be80", "\(String(describing: central.scanning))")
         check("no Bluetooth problem when on", await eventually { bridge.bluetoothProblem == nil })
 
+        // A connection that never completes is dropped and tried again.
+        CameraBridge.connectTimeout = 0.2
+        let stuck = UUID()
+        central.discover(stuck, "X5 STUCK")
+        check("a stuck connection is given up", await eventually { central.disconnects.contains(stuck) },
+              "\(central.disconnects)")
+        central.discover(stuck, "X5 STUCK")
+        check("a stuck camera is tried again", central.connects.filter { $0 == stuck }.count == 2, "\(central.connects)")
+        central.disconnect(stuck)
+        CameraBridge.connectTimeout = 15
+
         let other = UUID()
         central.discover(other, "Headphones")
         let cam = UUID()
         central.discover(cam, "X5 3SE4WG")
-        check("connects only to a name with the camera prefix", central.connects == [cam], "\(central.connects)")
+        check("connects only to a name with the camera prefix", central.connects.filter { $0 != stuck } == [cam],
+              "\(central.connects)")
 
         central.ready(cam, "X5 3SE4WG")
         check("attaching sends the handshake", await eventually { central.written(cam).starts(with: syncFrame) })
@@ -158,7 +170,7 @@ enum CameraTest {
             bridge.cameras.first?.bluetooth == false
         }, "\(bridge.cameras)")
         central.discover(UUID(), "X5 OTHER")
-        check("Bluetooth off connects to nothing", central.connects == [cam])
+        check("Bluetooth off connects to nothing", central.connects.filter { $0 != stuck } == [cam])
         bridge.setBluetooth(true)
         check("Bluetooth on scans again", central.scanning == "be80")
 
@@ -184,6 +196,12 @@ enum CameraTest {
         print("\n--- Camera panel ---")
         let now = Date()
         check("unknown battery shows a dash", CameraPanelModel(camera: status()).batteryText == "—")
+        check("no problem line when all is well", CameraPanelModel(camera: status()).problemText == nil)
+        let failed = CameraStatus(id: "X5 3SE4WG", name: "X5 3SE4WG", bluetooth: true, wifi: true, recording: false,
+                                  recordingSince: nil, battery: -1, freeBytes: -1, lastFile: "",
+                                  error: "Live preview stopped: the stream ended")
+        check("the camera's own problem is shown", CameraPanelModel(camera: failed).problemText
+              == "Live preview stopped: the stream ended")
         check("battery shows a percentage", CameraPanelModel(camera: status(battery: 57)).batteryText == "57%")
         let rec = CameraPanelModel(camera: status(recording: true, since: now.addingTimeInterval(-42)))
         check("recording shows elapsed time", rec.elapsedText(now: now) == "0:42", rec.elapsedText(now: now) ?? "nil")

@@ -18,7 +18,8 @@ class CameraWifi(context: Context) : WifiJoiner {
     private var callback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var network: Network? = null
 
-    val joined: Boolean get() = callback != null
+    /** True while the camera's network is up and the app is bound to it. */
+    val joined: Boolean get() = network != null
 
     /**
      * Binds a socket Go opened to the camera's network, when it is joined. Go
