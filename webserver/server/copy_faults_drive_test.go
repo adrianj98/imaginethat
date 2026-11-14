@@ -200,7 +200,7 @@ func across(onSource bool) copyPath {
 			if _, err := s.CopyIn(context.Background(), destPath, xfer.OpenFile(src), xfer.Options{}); err != nil {
 				t.Fatal(err)
 			}
-		}, nil)
+		}, nil, 0)
 		ds := newDriveSide(t, nil)
 		if err := ds.session.Mkdir(filepath.Dir(destPath)); err != nil {
 			t.Fatal(err)
@@ -223,6 +223,12 @@ func across(onSource bool) copyPath {
 	}}
 }
 
+// driveDeadline is the hang limit for copies that upload to Drive. The Drive
+// client retries a failed chunk on its own, over about 7.5s of real waiting
+// that the tests cannot shorten, before the engine sees the failure; under
+// the race detector that alone can pass the usual 10s.
+const driveDeadline = 30 * time.Second
+
 func TestCopyFaultsDrive(t *testing.T) {
 	for _, sc := range wireFaults(faultSize, faulttest.Down) {
 		runScenario(t, driveDown, faultSize, sc)
@@ -235,10 +241,12 @@ func TestCopyFaultsDrive(t *testing.T) {
 	// Big files go up in resumable chunks, small ones in a single request.
 	for _, sc := range wireFaults(driveBigSize, faulttest.Up) {
 		sc.name = "resumable, " + sc.name
+		sc.deadline = driveDeadline
 		runScenario(t, driveUp, driveBigSize, sc)
 	}
 	for _, sc := range wireFaults(faultSize, faulttest.Up) {
 		sc.name = "one request, " + sc.name
+		sc.deadline = driveDeadline
 		runScenario(t, driveUp, faultSize, sc)
 	}
 
@@ -249,14 +257,16 @@ func TestCopyFaultsDrive(t *testing.T) {
 		want: recovers,
 	})
 	runScenario(t, across(false), faultSize, scenario{
-		name: "destination resets mid-copy",
-		arm:  armProxy(faulttest.Fault{Dir: faulttest.Up, At: mid, Action: faulttest.Reset}),
-		want: recovers,
+		name:     "destination resets mid-copy",
+		arm:      armProxy(faulttest.Fault{Dir: faulttest.Up, At: mid, Action: faulttest.Reset}),
+		want:     recovers,
+		deadline: driveDeadline,
 	})
 	runScenario(t, across(false), faultSize, scenario{
-		name: "destination down past the retry window",
-		arm:  armProxy(faulttest.Fault{Dir: faulttest.Up, At: mid, Action: faulttest.Outage}),
-		want: failsCleanly,
+		name:     "destination down past the retry window",
+		arm:      armProxy(faulttest.Fault{Dir: faulttest.Up, At: mid, Action: faulttest.Outage}),
+		want:     failsCleanly,
+		deadline: driveDeadline,
 	})
 }
 

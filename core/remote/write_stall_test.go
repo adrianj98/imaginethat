@@ -191,3 +191,55 @@ func TestUploadSurvivesABlipInTheFolderCheck(t *testing.T) {
 		t.Errorf("folder checks %d, uploaded %d bytes; want at least one check and 1024 bytes", heads, got)
 	}
 }
+
+// A slow link that keeps moving must never be cut, however long the whole
+// upload takes: the limit is on standing still, not on the total.
+//
+// The watch sees bytes go into the kernel, not out of it, so the link here
+// must drain what the socket buffers hold (about a megabyte on loopback) in
+// well under the limit: 5 MB/s, a 1s limit, and a 16 MiB file that takes
+// about three times the limit.
+func TestSlowMovingUploadIsNotCut(t *testing.T) {
+	const size = 16 << 20
+	var got int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		// ReadFull, because one Body.Read returns only about 4 KB.
+		buf := make([]byte, 256<<10)
+		for {
+			n, err := io.ReadFull(r.Body, buf)
+			got += int64(n)
+			if err != nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(ts.Close)
+	c, err := New(ts.URL, Options{Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := &RawFS{c: c, vaultID: "v"}
+	w, _, err := fs.CreateTemp("", "tmp-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := w.Write(make([]byte, size)); err != nil {
+		t.Fatalf("Write on a slow link: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close on a slow link: %v", err)
+	}
+	if took := time.Since(start); took < 2*time.Second {
+		t.Fatalf("took %v; the link was not slow enough to test anything", took)
+	}
+	if got != size {
+		t.Errorf("server got %d bytes, want %d", got, size)
+	}
+}

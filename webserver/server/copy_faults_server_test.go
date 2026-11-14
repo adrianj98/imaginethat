@@ -112,7 +112,8 @@ func (ss *serverSide) restart(t *testing.T) {
 // newServerSide builds the server and its client. prepare, if set, runs on
 // the vault directory before the server starts. transport, if set, replaces
 // the client's HTTP transport.
-func newServerSide(t *testing.T, prepare func(dir string), transport http.RoundTripper) *serverSide {
+// timeout is the client's request timeout; zero means requestTimeout.
+func newServerSide(t *testing.T, prepare func(dir string), transport http.RoundTripper, timeout time.Duration) *serverSide {
 	t.Helper()
 	ss := &serverSide{root: t.TempDir()}
 	faultTemplate(t).Dir(t, ss.vaultDir())
@@ -133,7 +134,10 @@ func newServerSide(t *testing.T, prepare func(dir string), transport http.RoundT
 	id := hc.vaultID()
 
 	ctx := context.Background()
-	rc, err := remote.New(ss.proxy.URL(), remote.Options{Timeout: requestTimeout, Transport: transport})
+	if timeout == 0 {
+		timeout = requestTimeout
+	}
+	rc, err := remote.New(ss.proxy.URL(), remote.Options{Timeout: timeout, Transport: transport})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,10 +154,10 @@ func newServerSide(t *testing.T, prepare func(dir string), transport http.RoundT
 	return ss
 }
 
-func serverUpRig(t *testing.T, size int, transport http.RoundTripper) (*rig, *serverSide) {
+func serverUpRig(t *testing.T, size int, transport http.RoundTripper, timeout time.Duration) (*rig, *serverSide) {
 	want := payload(size)
 	src := writeSource(t, want)
-	ss := newServerSide(t, nil, transport)
+	ss := newServerSide(t, nil, transport, timeout)
 	if err := ss.session.Mkdir(filepath.Dir(destPath)); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +173,7 @@ func serverUpRig(t *testing.T, size int, transport http.RoundTripper) (*rig, *se
 
 // serverUp copies a plain file into a vault on a server.
 var serverUp = copyPath{name: "server up", setup: func(t *testing.T, size int) *rig {
-	r, _ := serverUpRig(t, size, nil)
+	r, _ := serverUpRig(t, size, nil, 0)
 	return r
 }}
 
@@ -190,7 +194,7 @@ var serverDown = copyPath{name: "server down", setup: func(t *testing.T, size in
 		if _, err := s.CopyIn(context.Background(), destPath, xfer.OpenFile(src), xfer.Options{}); err != nil {
 			t.Fatal(err)
 		}
-	}, nil)
+	}, nil, 0)
 
 	dir := newLocalVault(t)
 	local, err := unlockLocal(t, dir)
@@ -249,8 +253,18 @@ func wireFaults(size int, dir faulttest.Dir) []scenario {
 	return append(out,
 		scenario{
 			name: "stall shorter than the timeout",
-			arm:  armProxy(faulttest.Fault{Dir: dir, At: mid, Action: faulttest.Stall, For: shortStall}),
+			// It must pass unnoticed: a retry here would mean the stall
+			// limit cuts links that are slow but still moving.
+			arm: func(_ *testing.T, r *rig) {
+				r.opts.Progress = &xfer.Progress{}
+				r.proxy.Arm(faulttest.Fault{Dir: dir, At: mid, Action: faulttest.Stall, For: shortStall})
+			},
 			want: recovers,
+			check: func(t *testing.T, r *rig) {
+				if _, _, retries := r.opts.Progress.Snapshot(); retries != 0 {
+					t.Errorf("a %v stall caused %d retries, want none", shortStall, retries)
+				}
+			},
 		},
 		scenario{
 			name: "blackhole",
@@ -312,7 +326,7 @@ func TestCopyFaultsServerCommitReplyLost(t *testing.T) {
 			resp.Body.Close()
 			return nil, io.ErrUnexpectedEOF
 		})
-		r, _ := serverUpRig(t, size, rt)
+		r, _ := serverUpRig(t, size, rt, 0)
 		r.also = dropped.Load
 		return r
 	}}
@@ -335,7 +349,7 @@ func TestCopyFaultsServerRestart(t *testing.T) {
 	var ss *serverSide
 	restarting := copyPath{name: "server up", setup: func(t *testing.T, size int) *rig {
 		var r *rig
-		r, ss = serverUpRig(t, size, nil)
+		r, ss = serverUpRig(t, size, nil, 0)
 		return r
 	}}
 	runScenario(t, restarting, faultSize, scenario{
@@ -368,7 +382,9 @@ func TestCopyFaultsServerRestart(t *testing.T) {
 
 // Cancelling while nothing is moving must return at once and leave nothing.
 func TestCopyFaultsServerCancelDuringStall(t *testing.T) {
-	r, _ := serverUpRig(t, faultSize, nil)
+	// A long request timeout, so that within the second only the cancel
+	// itself can end the upload, not the stall limit.
+	r, _ := serverUpRig(t, faultSize, nil, 30*time.Second)
 	r.proxy.Arm(faulttest.Fault{Dir: faulttest.Up, At: faultSize / 2, Action: faulttest.Stall, For: time.Hour})
 
 	ctx, cancel := context.WithCancel(context.Background())
