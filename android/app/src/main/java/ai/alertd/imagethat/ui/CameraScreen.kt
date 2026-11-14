@@ -56,7 +56,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import ai.alertd.imagethat.camera.CameraWifi
 import kotlinx.coroutines.delay
 
 /** Cameras in Bluetooth reach, with shutter, status, settings and live preview. */
@@ -66,7 +65,7 @@ fun CameraScreen(onBack: () -> Unit) {
     val container = (context.applicationContext as ImageThatApp).container
     val repo = container.cameras
     val scope = rememberCoroutineScope()
-    val wifi = remember { CameraWifi(context) }
+    val wifi = container.cameraWifi
     val vm = remember { CameraViewModel(repo, wifi, scope) }
     val cameras by repo.cameras.collectAsState()
     val problem by repo.problem.collectAsState()
@@ -80,7 +79,12 @@ fun CameraScreen(onBack: () -> Unit) {
             ask.launch(AndroidCameraRadio.requiredPermissions().toTypedArray())
         }
     }
-    DisposableEffect(Unit) { onDispose { vm.leaveWifi() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            repo.stop()
+            vm.leaveWifi()
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().background(Palette.Background).verticalScroll(rememberScrollState())

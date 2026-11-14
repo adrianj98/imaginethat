@@ -45,6 +45,7 @@ class FakeGo : GoCameraApi {
     val delivered = mutableListOf<Pair<String, ByteArray>>()
     val detached = mutableListOf<String>()
     var bluetoothOn = true
+    var watching = false
     var list = "[]"
 
     override fun linkSpecJson() = SPEC
@@ -68,6 +69,7 @@ class FakeGo : GoCameraApi {
     override fun previewStop(id: String) {}
     override fun previewFrame(id: String): ByteArray? = null
     override fun setBluetooth(on: Boolean) { bluetoothOn = on }
+    override fun watchWifi(on: Boolean) { watching = on }
 }
 
 class CameraRepositoryTest {
@@ -146,7 +148,31 @@ class CameraRepositoryTest {
     }
 
     @Test
+    fun scansAndWatchesWifiOnlyWhileTheScreenShows() {
+        repo.start(bluetooth = true)
+        assertTrue(go.watching)
+        radio.onFound!!("AA:02", "X5 3SE4WG")
+        radio.events["AA:02"]!!.onReady(NoLink)
+        repo.stop()
+        assertNull(radio.scanning)
+        assertFalse(go.watching)
+        // A drop after the screen closed does not start scanning again.
+        radio.events["AA:02"]!!.onDisconnected("out of range")
+        assertNull(radio.scanning)
+        repo.start(bluetooth = true)
+        assertEquals("be80", radio.scanning)
+    }
+
+    @Test
+    fun withBluetoothOffTheWifiWatchStillRuns() {
+        repo.start(bluetooth = false)
+        assertNull(radio.scanning)
+        assertTrue(go.watching)
+    }
+
+    @Test
     fun errorsReadInPlainWords() {
+        assertEquals("The camera is still answering the last press.", CameraError.message(IllegalStateException("busy: insta360: still")))
         assertEquals("Join the camera's Wi-Fi first.", CameraError.message(IllegalStateException("wifi_not_joined: insta360: join")))
         assertEquals("The camera did not answer.", CameraError.message(IllegalStateException("timeout: insta360: no reply")))
         assertEquals("Not connected", CameraError.message(IllegalStateException("no_route: insta360: not connected")))

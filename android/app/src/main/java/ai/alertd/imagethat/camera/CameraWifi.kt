@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiNetworkSpecifier
+import android.os.ParcelFileDescriptor
 
 /**
  * Joins the camera's own Wi-Fi and routes the app's traffic through it, so
@@ -15,8 +16,19 @@ import android.net.wifi.WifiNetworkSpecifier
 class CameraWifi(context: Context) : WifiJoiner {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
     private var callback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var network: Network? = null
 
     val joined: Boolean get() = callback != null
+
+    /**
+     * Binds a socket Go opened to the camera's network, when it is joined. Go
+     * opens sockets with raw system calls, so they do not follow
+     * bindProcessToNetwork; this is how they reach 192.168.42.1.
+     */
+    fun bindSocket(fd: Int) {
+        val net = network ?: return
+        ParcelFileDescriptor.fromFd(fd).use { net.bindSocket(it.fileDescriptor) }
+    }
 
     override fun join(ssid: String, password: String, onResult: (Boolean) -> Unit) {
         leave()
@@ -28,6 +40,7 @@ class CameraWifi(context: Context) : WifiJoiner {
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                this@CameraWifi.network = network
                 cm.bindProcessToNetwork(network)
                 onResult(true)
             }
@@ -36,6 +49,7 @@ class CameraWifi(context: Context) : WifiJoiner {
                 onResult(false)
             }
             override fun onLost(network: Network) {
+                this@CameraWifi.network = null
                 cm.bindProcessToNetwork(null)
             }
         }
@@ -47,6 +61,7 @@ class CameraWifi(context: Context) : WifiJoiner {
     override fun leave() {
         val cb = callback ?: return
         callback = null
+        network = null
         cm.bindProcessToNetwork(null)
         runCatching { cm.unregisterNetworkCallback(cb) }
     }

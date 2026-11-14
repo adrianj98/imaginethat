@@ -2,6 +2,7 @@ package ai.alertd.imagethat
 
 import ai.alertd.imagethat.camera.AndroidCameraRadio
 import ai.alertd.imagethat.camera.CameraRepository
+import ai.alertd.imagethat.camera.CameraWifi
 import ai.alertd.imagethat.camera.GoCameras
 import ai.alertd.imagethat.keys.KeyVault
 import ai.alertd.imagethat.local.LocalVaults
@@ -45,10 +46,13 @@ class AppContainer(private val context: Context) {
         get() = cameraPrefs.getBoolean("bluetooth", true)
         set(value) = cameraPrefs.edit().putBoolean("bluetooth", value).apply()
 
+    /** The camera's Wi-Fi; Go binds its camera sockets through it. */
+    val cameraWifi by lazy { CameraWifi(context) }
+
     /** Made when the Cameras screen first opens, so nothing scans before then. */
     val cameras: CameraRepository by lazy {
         lateinit var repo: CameraRepository
-        val go = GoCameras(cameraBluetooth) { kind, id -> repo.onGoEvent(kind, id) }
+        val go = GoCameras(cameraBluetooth, cameraWifi::bindSocket) { kind, id -> repo.onGoEvent(kind, id) }
         repo = CameraRepository(AndroidCameraRadio(context), go)
         repo
     }

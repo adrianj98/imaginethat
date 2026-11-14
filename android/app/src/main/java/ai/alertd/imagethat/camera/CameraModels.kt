@@ -58,6 +58,7 @@ object CameraError {
         "rejected" -> "The camera refused that."
         "bluetooth_off" -> "Bluetooth control is off."
         "not_allowed" -> "That is not allowed."
+        "busy" -> "The camera is still answering the last press."
         else -> e.message ?: e.toString()
     }
 }
@@ -84,11 +85,25 @@ interface GoCameraApi {
     fun previewStop(id: String)
     fun previewFrame(id: String): ByteArray?
     fun setBluetooth(on: Boolean)
+    /** Checks the camera's Wi-Fi every few seconds while on. */
+    fun watchWifi(on: Boolean)
 }
 
-/** [GoCameraApi] over the gomobile bindings. */
-class GoCameras(bluetooth: Boolean, onEvent: (kind: String, id: String) -> Unit) : GoCameraApi {
-    private val cams: mobile.Cameras = mobile.Mobile.newCameras(bluetooth) { kind, id -> onEvent(kind, id) }
+/**
+ * [GoCameraApi] over the gomobile bindings. [bindSocket] binds each socket Go
+ * opens to the camera's Wi-Fi; Go's sockets do not follow the process's
+ * bound network.
+ */
+class GoCameras(
+    bluetooth: Boolean,
+    bindSocket: (fd: Int) -> Unit,
+    onEvent: (kind: String, id: String) -> Unit,
+) : GoCameraApi {
+    private val cams: mobile.Cameras = mobile.Mobile.newCameras(
+        bluetooth,
+        { kind, id -> onEvent(kind, id) },
+        { fd -> bindSocket(fd.toInt()) },
+    )
 
     override fun linkSpecJson(): String = cams.linkSpecJSON()
     override fun attach(name: String, link: ByteLink): String = cams.attach(name, object : mobile.CameraLink {
@@ -107,4 +122,5 @@ class GoCameras(bluetooth: Boolean, onEvent: (kind: String, id: String) -> Unit)
     override fun previewStop(id: String) = cams.previewStop(id)
     override fun previewFrame(id: String): ByteArray? = cams.previewFrame(id)
     override fun setBluetooth(on: Boolean) = cams.setBluetooth(on)
+    override fun watchWifi(on: Boolean) = cams.watchWiFi(on)
 }

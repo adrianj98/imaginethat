@@ -34,6 +34,7 @@ class CameraRepository(
     private val spec: LinkSpec by lazy { cameraJson.decodeFromString<LinkSpec>(go.linkSpecJson()) }
     private val lock = Any()
     private var enabled = false
+    private var visible = false // the Cameras screen is showing; scan only then
     private val connecting = HashSet<String>()
     private val connected = HashMap<String, String>() // address -> camera ID
 
@@ -42,14 +43,31 @@ class CameraRepository(
     private val _problem = MutableStateFlow<String?>(null)
     val problem: StateFlow<String?> = _problem
 
+    /** The Cameras screen is showing: scan, and watch the camera's Wi-Fi. */
     fun start(bluetooth: Boolean) {
-        synchronized(lock) { enabled = bluetooth }
+        synchronized(lock) {
+            enabled = bluetooth
+            visible = true
+        }
+        run { go.watchWifi(true) }
         rescan()
+    }
+
+    /** The Cameras screen closed: stop scanning and watching; connections stay. */
+    fun stop() {
+        synchronized(lock) { visible = false }
+        radio.stopScan()
+        run { go.watchWifi(false) }
     }
 
     /** Call when permissions or the Bluetooth switch may have changed. */
     fun rescan() {
-        if (!synchronized(lock) { enabled }) {
+        val (on, shown) = synchronized(lock) { enabled to visible }
+        if (!shown) {
+            radio.stopScan()
+            return
+        }
+        if (!on) {
             _problem.value = null
             radio.stopScan()
             return
