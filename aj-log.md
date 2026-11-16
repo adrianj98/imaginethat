@@ -885,3 +885,12 @@ Building `docs/superpowers/plans/2026-11-13-copies-in-go-with-verification.md`, 
 - **core/Makefile:** `./transfer/...` added to the test lists. Before that, `make core-test` didn't run the new tests.
 - **Checked:** watched the transfer tests fail to compile first. Broke the check and then the landed-commit content check on purpose: the right tests failed each time (my first try at this didn't compile and proved nothing, so I redid it). `go test -race ./transfer/` passes; the whole fault table under `-race` passes (52 s); `make core-test`, `make web-test`, `make golib-test` (69/0), `make android-aar`, `make android-test`, `make build` and `make test-logic` (145/0) all pass.
 - **Not checked:** the time cost on a real network (one more read of each file); Android's UI with skipped copies.
+
+## 2026-11-15 — Copies in Go, task 3: copies into plain folders
+- **core/transfer/local.go (new):** `LocalDest(root)` writes plain (unencrypted) files under a folder on this device, which may be a network share. This is what exporting from a vault to a folder will use (the Mac switches to it in task 7). It:
+  - refuses empty or absolute paths and paths climbing out of root (`fs.ErrInvalid`), and creates missing folders;
+  - writes to an `.imagethat-upload-*` temp file, fsyncs it, and publishes it with a hard link, so an existing file is never replaced (`fs.ErrExist`). Filesystems without hard links (some network shares) get a check and a rename instead, which can lose a race with another writer of the same name;
+  - stops between reads on cancel, and removes temp files untouched for a day, once per folder.
+- **Fault table:** new path `local out` (vault file to plain folder), sharing the source-side scenarios with `mount in`: read errors at three places, reads timing out for a while, and an outage past the retry window.
+- **Checked:** watched the tests fail to compile first; `go test -race ./transfer/` passes; `local out` under `-race` passes; `make core-test` and `make web-test` pass.
+- **Not checked:** a real SMB or NFS share (the no-hard-link fallback is untested).

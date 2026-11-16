@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"io/fs"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -171,7 +172,7 @@ func (r *rig) assertNoLeftovers(t *testing.T) {
 
 func (r *rig) assertNothing(t *testing.T) {
 	t.Helper()
-	if got, err := r.got(); !errors.Is(err, vault.ErrNotFound) {
+	if got, err := r.got(); !errors.Is(err, vault.ErrNotFound) && !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("destination after a failed copy: %d bytes, err %v; want not found", len(got), err)
 	}
 	r.assertNoLeftovers(t)
@@ -376,6 +377,39 @@ var mountIn = copyPath{name: "mount in", setup: func(t *testing.T, size int) *ri
 	return r
 }}
 
+// localOut exports a file from a vault, through a source that misbehaves,
+// into a plain folder.
+var localOut = copyPath{name: "local out", setup: func(t *testing.T, size int) *rig {
+	want := payload(size)
+	vdir := newLocalVault(t)
+	s, err := unlockLocal(t, vdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if _, err := transfer.Copy(context.Background(), transfer.VaultDest(s), "src.bin", xfer.OpenFile(writeSource(t, want)), xfer.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	open, flaky := faulttest.FlakyOpener(s.Opener("src.bin"), faulttest.ReadFault{})
+	r := &rig{want: want, opts: faultOpts(), flaky: flaky, heal: flaky.Clear}
+	r.copy = func(ctx context.Context) error {
+		_, err := transfer.Copy(ctx, transfer.LocalDest(root), destPath, open, r.opts)
+		return err
+	}
+	r.got = func() ([]byte, error) { return os.ReadFile(filepath.Join(root, destPath)) }
+	r.entries = func() ([]string, error) {
+		list, err := os.ReadDir(filepath.Join(root, filepath.Dir(destPath)))
+		var names []string
+		for _, e := range list {
+			names = append(names, e.Name())
+		}
+		return names, err
+	}
+	r.leftovers = func() []string { return append(tempsUnder(root), tempsUnder(vdir)...) }
+	return r
+}}
+
 // at names the three places a fault is tried: the first block, the middle,
 // and the last byte.
 func at(size int) map[string]int64 {
@@ -388,30 +422,32 @@ func readFault(rf faulttest.ReadFault) func(*testing.T, *rig) {
 
 func TestCopyFaultsFilesystem(t *testing.T) {
 	const size = faultSize
-	for where, off := range at(size) {
-		if where == "early" {
-			off = 0
+	for _, p := range []copyPath{mountIn, localOut} {
+		for where, off := range at(size) {
+			if where == "early" {
+				off = 0
+			}
+			runScenario(t, p, size, scenario{
+				name: "read error, " + where,
+				arm:  readFault(faulttest.ReadFault{From: off, Calls: 3, Err: syscall.EIO}),
+				want: recovers,
+			})
 		}
-		runScenario(t, mountIn, size, scenario{
-			name: "read error, " + where,
-			arm:  readFault(faulttest.ReadFault{From: off, Calls: 3, Err: syscall.EIO}),
+		runScenario(t, p, size, scenario{
+			name: "reads time out for a while",
+			arm:  readFault(faulttest.ReadFault{From: size / 2, For: blip, Err: syscall.ETIMEDOUT}),
 			want: recovers,
 		})
+		runScenario(t, p, size, scenario{
+			name: "outage past the retry window",
+			arm:  readFault(faulttest.ReadFault{From: size / 2, For: time.Hour, Err: syscall.EIO}),
+			want: failsCleanly,
+		})
 	}
-	runScenario(t, mountIn, size, scenario{
-		name: "reads time out for a while",
-		arm:  readFault(faulttest.ReadFault{From: size / 2, For: blip, Err: syscall.ETIMEDOUT}),
-		want: recovers,
-	})
 	runScenario(t, mountIn, size, scenario{
 		name: "short reads",
 		arm:  readFault(faulttest.ReadFault{From: size / 2, Calls: 3, Short: true}),
 		want: recovers,
-	})
-	runScenario(t, mountIn, size, scenario{
-		name: "outage past the retry window",
-		arm:  readFault(faulttest.ReadFault{From: size / 2, For: time.Hour, Err: syscall.EIO}),
-		want: failsCleanly,
 	})
 
 	for where, off := range at(size) {
