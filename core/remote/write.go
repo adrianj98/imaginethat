@@ -135,9 +135,25 @@ func (r *RawFS) CreateTempContext(ctx context.Context, dir, pattern string) (io.
 		name = pattern + hex.EncodeToString(rnd)
 	}
 	p := path.Join(dir, name)
+	up, err := r.c.startUpload(ctx, http.MethodPut, r.endpoint("file", url.Values{"path": {p}}), func(resp *http.Response) error {
+		if resp.StatusCode != http.StatusOK {
+			return status(resp, "write", p)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return up, p, nil
+}
 
+// startUpload starts a streamed request whose body is what is written to the
+// returned upload; Close ends the body and returns the server's answer as
+// check reads it. The request stops when ctx is cancelled, or when the link
+// stands still for the client's timeout (see stallWatch).
+func (c *Client) startUpload(ctx context.Context, method, endpoint string, check func(*http.Response) error) (*rawUpload, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
-	idle := r.c.idle
+	idle := c.idle
 	stalled := fmt.Errorf("remote: upload stalled, nothing moved for %v: %w", idle, context.DeadlineExceeded)
 	up := &rawUpload{done: make(chan error, 1), cancel: cancel}
 	up.watch.t = time.AfterFunc(idle, func() { cancel(stalled) })
@@ -146,15 +162,14 @@ func (r *RawFS) CreateTempContext(ctx context.Context, dir, pattern string) (io.
 
 	pr, pw := io.Pipe()
 	up.pw = pw
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, r.endpoint("file", url.Values{"path": {p}}),
-		progressReader{pr, &up.watch})
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, progressReader{pr, &up.watch})
 	if err != nil {
 		cancel(nil)
-		return nil, "", err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	go func() {
-		resp, err := r.c.stream.Do(req)
+		resp, err := c.stream.Do(req)
 		if err != nil {
 			// The request was ended on purpose: say why (a stall, or the
 			// caller's cancel) in place of the transport's "canceled".
@@ -163,17 +178,15 @@ func (r *RawFS) CreateTempContext(ctx context.Context, dir, pattern string) (io.
 			}
 			err = wrapTransport(err)
 		} else {
+			err = check(resp)
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				err = status(resp, "write", p)
-			}
 		}
 		// A server that gave up early must not leave Write blocked.
 		pr.CloseWithError(fmt.Errorf("remote: upload ended: %w", orClosed(err)))
 		up.done <- err
 	}()
-	return up, p, nil
+	return up, nil
 }
 
 func orClosed(err error) error {
@@ -243,6 +256,18 @@ func (u *rawUpload) Write(p []byte) (int, error) {
 	u.watch.arm()
 	defer u.watch.disarm()
 	return u.pw.Write(p)
+}
+
+// Abort breaks the request off, so the server sees a body cut short rather
+// than a complete one. It is for a source that failed partway: ending the
+// body normally would hand the server a short file as if it were whole.
+func (u *rawUpload) Abort(cause error) {
+	u.once.Do(func() {
+		u.pw.CloseWithError(cause)
+		u.cancel(cause)
+		<-u.done
+		u.err = cause
+	})
 }
 
 // Close ends the body and waits for the server's answer. Calling it again
