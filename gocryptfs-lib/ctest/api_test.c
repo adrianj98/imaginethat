@@ -335,6 +335,24 @@ int main(int argc, char **argv) {
     GocryptfsFreeListResult(after);
     CHECK(!dir_contains(vault, import + 1000, 64), "still no plaintext on disk at the end");
 
+    printf("--- copy ---\n");
+    {
+        char src[1024], spec_src[1200];
+        snprintf(src, sizeof src, "%s/photo.jpg", plain);
+        snprintf(spec_src, sizeof spec_src, "{\"kind\":\"file\",\"path\":\"%s\"}", src);
+        char spec_dst[200];
+        snprintf(spec_dst, sizeof spec_dst, "{\"kind\":\"vault\",\"session\":%d,\"path\":\"copied.jpg\"}", sid);
+        int job = GocryptfsJobNew();
+        CHECK(GocryptfsCopy(job, spec_src, spec_dst) == 0, "Copy a file into the vault");
+        CHECK(GocryptfsCopy(job, spec_src, spec_dst) == 1, "Copy the same file again is skipped (1)");
+        CHECK(GocryptfsJobPhase(job) == 0, "JobPhase is back to copying (0) afterwards");
+        CHECK(GocryptfsCopy(job, "{", spec_dst) == -3, "Copy with a bad spec returns -3");
+        CHECK(GocryptfsJobPhase(-1) == -1, "JobPhase of an unknown job returns -1");
+        CHECK(GocryptfsFileSize(sid, "copied.jpg") > 0, "the copy is in the vault");
+        CHECK(GocryptfsDeleteFile(sid, "copied.jpg") == 0, "remove the copy");
+        GocryptfsJobFree(job);
+    }
+
     printf("--- close ---\n");
     GocryptfsClose(sid);
     ListResult closed = GocryptfsListDir(sid, "");

@@ -293,3 +293,12 @@ func tPrefetch(id int, path string, head, tail int64) int {
 	defer C.free(unsafe.Pointer(p))
 	return int(GocryptfsPrefetch(C.int(id), p, C.int64_t(head), C.int64_t(tail)))
 }
+
+func tCopy(j int, src, dst string) int {
+	s, d := cstr(src), cstr(dst)
+	defer C.free(unsafe.Pointer(s))
+	defer C.free(unsafe.Pointer(d))
+	return int(GocryptfsCopy(C.int(j), s, d))
+}
+
+func tJobPhase(j int) int { return int(GocryptfsJobPhase(C.int(j))) }

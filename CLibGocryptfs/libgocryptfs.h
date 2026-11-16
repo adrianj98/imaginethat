@@ -119,6 +119,14 @@ extern void GocryptfsJobFree(int jobID);
 extern int GocryptfsCopyFileIn(int jobID, int destSession, char* destPath, char* srcFilePath);
 // Copy a file from one open vault (local, Drive or remote) into another.
 extern int GocryptfsCopyVaultIn(int jobID, int destSession, char* destPath, int srcSession, char* srcPath);
+// Copy one file between any two places, described in JSON (see
+// gocryptfs-lib/copyspec.go), and check the copy against its source.
+// Returns 0 copied, 1 skipped (an identical file was already there), or a
+// negative code: -11 the copy didn't match, -12 a different file is there,
+// -7 cancelled, -8 a server vault not unlocked, -3 a bad spec.
+extern int GocryptfsCopy(int jobID, char* srcSpec, char* dstSpec);
+// What the job's copy is doing: 0 copying, 1 checking the copy, -1 no such job.
+extern int GocryptfsJobPhase(int jobID);
 // GocryptfsOpenRemote with its reads kept in the network cache in cacheDir.
 extern int GocryptfsOpenRemoteCached(char* baseURL, char* vaultID, char* password, char* pinnedSHA256, char* accessPassword, char* cacheDir);
 // Keep a file available locally: pins its ciphertext in the network cache
@@ -201,5 +209,8 @@ extern int GocryptfsServerLogout(int server);
 // after ServerLogin, decrypting here: the server never sees the vault
 // password or plaintext. cacheDir "" for none. Returns a read-only session.
 extern int GocryptfsServerOpenVault(int server, char* vaultID, char* password, char* cacheDir);
+// Unlock a vault on a server-decrypt server for GocryptfsCopy. The password
+// goes to the server and stays in memory to unlock again. 0 or a code.
+extern int GocryptfsServerUnlock(int server, char* vaultID, char* password);
 
 #endif
