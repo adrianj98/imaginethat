@@ -135,3 +135,43 @@ func TestLocalSizeAndRemove(t *testing.T) {
 		t.Error("Remove left the file")
 	}
 }
+
+// An export to a plain folder is for people: others on the Mac or the share
+// must be able to read it, as Finder's copies are.
+func TestLocalFilesAreReadableByOthers(t *testing.T) {
+	root := t.TempDir()
+	if _, err := LocalDest(root).Put(context.Background(), "p.jpg", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(root, "p.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o644 {
+		t.Errorf("mode %v, want 0644", perm)
+	}
+}
+
+// A batch of copies into one folder sweeps it for stale temp files once, not
+// once per file: each copy gets its own LocalDest, and a folder of thousands
+// of files on a share would be read thousands of times.
+func TestLocalSweepsEachFolderOncePerRun(t *testing.T) {
+	root := t.TempDir()
+	if _, err := LocalDest(root).Put(context.Background(), "first.txt", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(root, tempPrefix+"later")
+	if err := os.WriteFile(old, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(old, day, day); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LocalDest(root).Put(context.Background(), "second.txt", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Error("the folder was swept a second time")
+	}
+}

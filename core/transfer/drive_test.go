@@ -132,3 +132,20 @@ func TestDriveSweepsStaleTemps(t *testing.T) {
 		t.Error("a fresh temp file (maybe another copy's) was removed")
 	}
 }
+
+// Like LocalDest, a Drive folder is swept once per run, however many copies
+// go into it.
+func TestDriveSweepsEachFolderOncePerRun(t *testing.T) {
+	srv, c, root := newDrive(t)
+	if _, err := DriveDest(c, root).Put(context.Background(), "first.jpg", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	old := srv.AddFile(root, tempPrefix+"later", "application/octet-stream", []byte("x"))
+	srv.SetModified(old, time.Now().Add(-25*time.Hour))
+	if _, err := DriveDest(c, root).Put(context.Background(), "second.jpg", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(srv.Children(root), ","), tempPrefix+"later") {
+		t.Error("the folder was swept a second time")
+	}
+}

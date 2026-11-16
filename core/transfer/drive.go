@@ -23,7 +23,6 @@ type driveDest struct {
 
 	mu      sync.Mutex
 	folders map[string]string // folder path under root → ID
-	swept   map[string]bool   // folder IDs already swept for stale temps
 }
 
 // DriveDest writes plain files under the Drive folder rootID. A path's
@@ -31,7 +30,7 @@ type driveDest struct {
 // two files with one name; a copy never makes a second one, and treats a
 // name that is already taken twice as a conflict.
 func DriveDest(c *drive.Client, rootID string) Dest {
-	return &driveDest{c: c, rootID: rootID, folders: map[string]string{"": rootID}, swept: map[string]bool{}}
+	return &driveDest{c: c, rootID: rootID, folders: map[string]string{"": rootID}}
 }
 
 // DriveOpener reads one plain Drive file by ID, with ranged reads.
@@ -206,14 +205,11 @@ func (d *driveDest) removeByName(parent, name string) {
 	}
 }
 
-// sweep removes temp files a crash left in a folder, once per folder. Only
+// sweep removes temp files a crash left in a folder, once per folder per run
+// (shared with LocalDest's record). Only
 // ones untouched for a day go, so another device's upload is safe.
 func (d *driveDest) sweep(ctx context.Context, folderID string) {
-	d.mu.Lock()
-	seen := d.swept[folderID]
-	d.swept[folderID] = true
-	d.mu.Unlock()
-	if seen {
+	if _, seen := swept.LoadOrStore(fmt.Sprintf("drive:%p:%s", d.c, folderID), true); seen {
 		return
 	}
 	files, err := d.c.List(ctx, folderID)

@@ -36,9 +36,11 @@ type localDest struct {
 	root string
 	// wrap, if set, wraps each temp file (tests).
 	wrap func(tempFile) tempFile
-
-	swept sync.Map // directories already swept for stale temps
 }
+
+// swept holds the folders already swept for stale temps in this run. It is
+// shared by every destination, since each copy makes its own.
+var swept sync.Map
 
 // LocalDest writes plain files under root, a folder on this device (which
 // may be a network share). Paths are relative to root and may not leave it.
@@ -91,6 +93,11 @@ func (d *localDest) Put(ctx context.Context, p string, r io.Reader) (int64, erro
 	if err != nil {
 		return n, err
 	}
+	// A temp file is private (0600); the finished file is for people, so
+	// others on the Mac or the share may read it, as with Finder's copies.
+	if err := f.Chmod(0o644); err != nil {
+		return n, err
+	}
 	if err := tmp.Sync(); err != nil {
 		return n, err
 	}
@@ -133,7 +140,7 @@ func publish(tmp, final string) error {
 // in progress elsewhere keeps writing to its temp file, so only ones
 // untouched for a day go.
 func (d *localDest) sweep(dir string) {
-	if _, seen := d.swept.LoadOrStore(dir, true); seen {
+	if _, seen := swept.LoadOrStore("local:"+dir, true); seen {
 		return
 	}
 	entries, err := os.ReadDir(dir)
