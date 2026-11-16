@@ -3,6 +3,7 @@ package vault
 import (
 	"errors"
 	"fmt"
+	"github.com/adrianm/imagethat/core/xfer"
 	"io"
 	"os"
 	"sync"
@@ -206,8 +207,17 @@ func (f *File) ReadAt(p []byte, off int64) (int, error) {
 			data = data[len(cblock):]
 
 			plain, err := f.sess.decryptBlock(cblock, blockNo, f.header.ID)
-			if err != nil {
+			if err != nil && errors.Is(err, ErrClosed) {
 				return int(written), fmt.Errorf("decrypt block %d of %s: %w", blockNo, f.cipherPath, err)
+			}
+			if err != nil {
+				fileLast := uint64(f.plainSize-1) / plainBS
+				if len(cblock) < int(cipherBS) && blockNo < fileLast {
+					// A block cut short mid-file is a read that came back
+					// short (a network backend), not damage: worth retrying.
+					return int(written), fmt.Errorf("read %s: block %d came back short: %w", f.cipherPath, blockNo, xfer.ErrTruncated)
+				}
+				return int(written), fmt.Errorf("decrypt block %d of %s: %w: %v", blockNo, f.cipherPath, ErrCorrupt, err)
 			}
 			blockPlainOff := int64(blockNo * plainBS)
 			start := int64(0)

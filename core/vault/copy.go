@@ -13,7 +13,7 @@ import (
 // themselves live in package transfer.
 var PermanentErrors = []error{
 	ErrNoConfig, ErrWrongPassword, ErrCrypto, ErrNotFound, ErrClosed,
-	ErrReadOnlyBackend, ErrExists, ErrInvalidPath, ErrPermission,
+	ErrReadOnlyBackend, ErrExists, ErrInvalidPath, ErrPermission, ErrCorrupt,
 }
 
 // Opener returns an xfer.Opener over a plaintext file in this vault, for

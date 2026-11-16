@@ -221,6 +221,12 @@ func (c *copier) verify(size int64) (bool, error) {
 	if srcErr != nil {
 		return false, fmt.Errorf("read the source again to check the copy: %w", srcErr)
 	}
+	if errors.Is(dstErr, vault.ErrCorrupt) || errors.Is(dstErr, xfer.ErrTruncated) {
+		// Damage to the copy shows up as a block that fails to decrypt, or a
+		// file shorter than it should be, rather than a different hash. It
+		// is a mismatch all the same.
+		return false, nil
+	}
 	if dstErr != nil {
 		return false, fmt.Errorf("read the copy back to check it: %w", dstErr)
 	}

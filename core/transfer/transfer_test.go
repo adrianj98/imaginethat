@@ -501,3 +501,59 @@ func TestCopyMissingSource(t *testing.T) {
 		t.Errorf("temp files left: %v", left)
 	}
 }
+
+// Damage to the copy shows up as a decrypt failure, not a different hash. It
+// must still be removed and copied again, not left in place, where a re-run
+// would skip it by samples.
+func TestDamagedCopyIsResent(t *testing.T) {
+	damage := &damageOnce{}
+	s, _ := newVault(t, func(v vault.WriteVFS) vault.WriteVFS { damage.WriteVFS = v; return damage })
+	want := pattern(42, 300_000)
+	var p xfer.Progress
+	opts := quick()
+	opts.Progress = &p
+	if _, err := Copy(context.Background(), VaultDest(s), "dmg.bin", mem(want), opts); err != nil {
+		t.Fatalf("copy: %v", err)
+	}
+	if !damage.done {
+		t.Fatal("the read-back was never damaged")
+	}
+	if !bytes.Equal(readBack(t, s, "dmg.bin"), want) {
+		t.Error("bytes differ")
+	}
+	if _, _, retries := p.Snapshot(); retries != 1 {
+		t.Errorf("retries = %d, want 1 (the resend)", retries)
+	}
+}
+
+// damageOnce makes the first committed (not temp) file read back damaged,
+// as storage holding a bad block would, until that file is removed.
+type damageOnce struct {
+	vault.WriteVFS
+	done    bool // a damaged read was served
+	removed bool // the damaged file is gone; later copies read clean
+}
+
+func (d *damageOnce) ReadAt(path string, off int64, buf []byte) (int, error) {
+	n, err := d.WriteVFS.ReadAt(path, off, buf)
+	if !d.removed && n > 1000 && !strings.Contains(path, ".imagethat-") &&
+		!strings.HasSuffix(path, "gocryptfs.diriv") && !strings.HasSuffix(path, "gocryptfs.conf") {
+		buf[n/2] ^= 0xff
+		d.done = true
+	}
+	return n, err
+}
+
+func (d *damageOnce) Remove(path string) error {
+	if d.done {
+		d.removed = true
+	}
+	return d.WriteVFS.Remove(path)
+}
+
+func (d *damageOnce) RemoveAll(path string) error {
+	if d.done {
+		d.removed = true
+	}
+	return d.WriteVFS.RemoveAll(path)
+}

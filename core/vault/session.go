@@ -40,6 +40,9 @@ var (
 	ErrClosed = errors.New("vault: session is closed")
 	// ErrReadOnlyBackend means the storage backend cannot be written to.
 	ErrReadOnlyBackend = errors.New("vault: backend is read-only")
+	// ErrCorrupt means stored content failed its authentication check: the
+	// bytes are damaged, so reading them again will not help.
+	ErrCorrupt = errors.New("vault: stored content is damaged")
 	// ErrExists means the destination path is already taken.
 	ErrExists = errors.New("vault: destination already exists")
 	// ErrInvalidPath means the path escapes the vault or is otherwise illegal.

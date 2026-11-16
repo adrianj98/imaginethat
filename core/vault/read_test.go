@@ -7,6 +7,8 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -531,5 +533,29 @@ func TestClosedSession(t *testing.T) {
 	// and explicit lock.
 	if err := s.Close(); err != nil {
 		t.Errorf("second Close: %v", err)
+	}
+}
+
+// Damage to a stored block is reported as ErrCorrupt, which nothing retries.
+func TestDamagedBlockIsCorrupt(t *testing.T) {
+	s, dir := openWritable(t)
+	if _, err := s.Create("d.bin", bytes.NewReader(patternBytes(41, 20_000))); err != nil {
+		t.Fatal(err)
+	}
+	cipherPath, err := s.CipherPath("d.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := filepath.Join(dir, filepath.FromSlash(cipherPath))
+	raw, err := os.ReadFile(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[len(raw)/2] ^= 0xff
+	if err := os.WriteFile(full, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadFile("d.bin"); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("reading a damaged file: %v, want ErrCorrupt", err)
 	}
 }
