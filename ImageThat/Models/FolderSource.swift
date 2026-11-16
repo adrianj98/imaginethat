@@ -86,22 +86,6 @@ public final class FolderSource: WritableMediaSource, @unchecked Sendable {
         return attrs[.size] as? Int64 ?? 0
     }
 
-    public func readChunks(for item: MediaItem, chunkSize: Int) -> AsyncThrowingStream<Data, Error> {
-        AsyncThrowingStream { continuation in
-            do {
-                let handle = try FileHandle(forReadingFrom: item.url)
-                defer { try? handle.close() }
-                while true {
-                    guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else { break }
-                    continuation.yield(chunk)
-                }
-                continuation.finish()
-            } catch {
-                continuation.finish(throwing: error)
-            }
-        }
-    }
-
     private func loadImageThumbnail(for item: MediaItem, size: CGSize) async throws -> NSImage {
         let maxDimension = max(size.width, size.height) * 2 // retina
 
@@ -170,52 +154,9 @@ public final class FolderSource: WritableMediaSource, @unchecked Sendable {
         try FileManager.default.removeItem(at: folderURL)
     }
 
-    public func writeChunks<S: AsyncSequence>(_ chunks: S, to destinationPath: String, totalSize: Int64) async throws
-        where S.Element == Data {
-        let dest = rootURL.appendingPathComponent(destinationPath)
-        let folder = dest.deletingLastPathComponent()
-        Self.sweepStaleTemps(in: folder)
-        let temp = folder.appendingPathComponent(Self.tempPrefix + UUID().uuidString)
-        FileManager.default.createFile(atPath: temp.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: temp)
-        do {
-            for try await chunk in chunks {
-                try handle.write(contentsOf: chunk)
-            }
-            try handle.close()
-            // moveItem refuses an existing destination.
-            try FileManager.default.moveItem(at: temp, to: dest)
-        } catch {
-            try? handle.close()
-            try? FileManager.default.removeItem(at: temp)
-            throw error
-        }
-    }
+    public func copyEndpoint(for item: MediaItem) -> CopyEndpoint? { .file(item.url) }
 
-    public func existingFileSize(at path: String) async -> Int64? {
-        let attrs = try? FileManager.default.attributesOfItem(atPath: rootURL.appendingPathComponent(path).path)
-        return attrs?[.size] as? Int64
-    }
-
-    private static let tempPrefix = ".imagethat-upload-"
-    private static let staleTempAge: TimeInterval = 24 * 60 * 60
-    private static let sweptLock = NSLock()
-    nonisolated(unsafe) private static var sweptFolders = Set<String>()
-
-    /// Removes what a crash left behind, once per folder per run. A copy still
-    /// running keeps touching its temp file, so a day-old one is abandoned.
-    private static func sweepStaleTemps(in folder: URL) {
-        guard sweptLock.withLock({ sweptFolders.insert(folder.path).inserted }) else { return }
-        let fm = FileManager.default
-        let names = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
-        for name in names where name.hasPrefix(tempPrefix) {
-            let url = folder.appendingPathComponent(name)
-            if let modified = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
-               Date().timeIntervalSince(modified) > staleTempAge {
-                try? fm.removeItem(at: url)
-            }
-        }
-    }
+    public func copyEndpoint(forDestination path: String) -> CopyEndpoint? { .dir(root: rootURL, path: path) }
 }
 
 public enum MediaError: LocalizedError {

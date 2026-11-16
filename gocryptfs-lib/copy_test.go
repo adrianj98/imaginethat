@@ -34,8 +34,8 @@ func TestCopyFileInAndVaultIn(t *testing.T) {
 
 	// The same file again is left alone and counts as done; a different one
 	// under the same name is a conflict.
-	if rc := tCopyFileIn(j, a, "imported.jpg", src); rc != 0 {
-		t.Fatalf("copy of an identical file = %d, want 0 (skipped)", rc)
+	if rc := tCopyFileIn(j, a, "imported.jpg", src); rc != 1 {
+		t.Fatalf("copy of an identical file = %d, want 1 (skipped)", rc)
 	}
 	other := filepath.Join(t.TempDir(), "other.jpg")
 	if err := os.WriteFile(other, pattern(6, 200_000), 0o600); err != nil {

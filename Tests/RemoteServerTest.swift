@@ -104,7 +104,17 @@ enum RemoteServerTest {
             let photos = root.source(at: "Photos") as! RemoteVaultSource
             let png = makePNG(width: 640, height: 480, red: true)
             let name = "a+b c.png"
-            try await photos.writeChunks(chunked(png), to: "Photos/\(name)", totalSize: Int64(png.count))
+            let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("imagethat-remote-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: scratch) }
+            let pngFile = scratch.appendingPathComponent("photo.png")
+            try png.write(to: pngFile)
+            guard let target = photos.copyEndpoint(forDestination: "Photos/\(name)") else {
+                check("a server vault takes copies", false, "no copy endpoint")
+                return
+            }
+            // Through the Go engine, which client.unlock unlocked too.
+            try await GocryptfsTransfer.copy(from: .file(pngFile), to: target)
             let items = try await photos.listMedia()
             check("upload + listMedia", items.map(\.name) == [name], "got \(items.map(\.name))")
             guard let image = items.first else { return }
@@ -115,10 +125,18 @@ enum RemoteServerTest {
             check("loadThumbnail (server JPEG)", thumb.size.width > 0 && thumb.size.width <= 200, "size=\(thumb.size)")
             let size = try await photos.fileSize(for: image)
             check("fileSize", size == Int64(png.count), "got \(size), want \(png.count)")
-            let existing = await photos.existingFileSize(at: "Photos/\(name)")
-            let missing = await photos.existingFileSize(at: "Photos/not-there.png")
-            check("a server reports the size of what is there", existing == Int64(png.count), "got \(String(describing: existing))")
-            check("a server reports nothing for a missing file", missing == nil, "got \(String(describing: missing))")
+            let again = try await GocryptfsTransfer.copy(from: .file(pngFile), to: target)
+            check("the same upload again is skipped", again, "copied again")
+            let otherFile = scratch.appendingPathComponent("other.png")
+            var other = png
+            other[other.count - 20] ^= 0xff
+            try other.write(to: otherFile)
+            do {
+                try await GocryptfsTransfer.copy(from: .file(otherFile), to: target)
+                check("a different file under the same name is a conflict", false, "copied")
+            } catch is TransferConflict {
+                check("a different file under the same name is a conflict", true, "")
+            }
 
             // Editing: copy and replace.
             let edited = makePNG(width: 320, height: 240, red: false)
@@ -143,10 +161,10 @@ enum RemoteServerTest {
             // Video: streamed upload of a large file, byte-exact range reads,
             // playback with a seek, thumbnail.
             let videoSize = ((try FileManager.default.attributesOfItem(atPath: videoFixture.path)[.size]) as? Int64) ?? 0
-            let local = FolderSource(rootURL: videoFixture.deletingLastPathComponent())
             let t0 = Date()
-            try await root.writeChunks(local.readChunks(for: MediaItem(url: videoFixture), chunkSize: 1_048_576),
-                                       to: "clip.mp4", totalSize: videoSize)
+            if let clip = root.copyEndpoint(forDestination: "clip.mp4") {
+                try await GocryptfsTransfer.copy(from: .file(videoFixture), to: clip)
+            }
             guard let video = try await root.listMedia().first(where: { $0.name == "clip.mp4" }) else {
                 check("upload large video", false, "clip.mp4 missing")
                 return
@@ -387,14 +405,4 @@ enum RemoteServerTest {
         return rep.representation(using: .png, properties: [:])!
     }
 
-    static func chunked(_ data: Data, size: Int = 64 * 1024) -> AsyncThrowingStream<Data, Error> {
-        AsyncThrowingStream { c in
-            var off = 0
-            while off < data.count {
-                c.yield(data.subdata(in: off..<min(off + size, data.count)))
-                off += size
-            }
-            c.finish()
-        }
-    }
 }

@@ -87,26 +87,6 @@ public final class VaultSource: WritableMediaSource, @unchecked Sendable {
         try bridge.fileSize(path: item.url.path)
     }
 
-    public func readChunks(for item: MediaItem, chunkSize: Int) -> AsyncThrowingStream<Data, Error> {
-        AsyncThrowingStream { continuation in
-            do {
-                let size = try bridge.fileSize(path: item.url.path)
-                var offset: Int64 = 0
-                while offset < size {
-                    let toRead = min(Int32(chunkSize), Int32(size - offset))
-                    let chunk = try bridge.readRange(path: item.url.path, offset: offset, length: toRead)
-                    if chunk.isEmpty { break }
-                    offset += Int64(chunk.count)
-                    continuation.yield(chunk)
-                    if chunk.count < Int(toRead) { break }
-                }
-                continuation.finish()
-            } catch {
-                continuation.finish(throwing: error)
-            }
-        }
-    }
-
     public func cachedRanges(for item: MediaItem) async -> [ClosedRange<Double>] {
         bridge.cachedRanges(path: item.url.path)
     }
@@ -241,27 +221,8 @@ public final class VaultSource: WritableMediaSource, @unchecked Sendable {
         try bridge.deleteDirectory(path: currentPath)
     }
 
-    public func existingFileSize(at path: String) async -> Int64? {
-        try? bridge.fileSize(path: path)
-    }
+    public func copyEndpoint(for item: MediaItem) -> CopyEndpoint? { .vault(bridge, item.url.path) }
 
-    public func writeChunks<S: AsyncSequence>(_ chunks: S, to destinationPath: String, totalSize: Int64) async throws
-        where S.Element == Data {
-        // Stream through the Go engine: each chunk is encrypted as it arrives
-        // and only ciphertext reaches the vault directory, with memory bounded
-        // by the chunk size. The entry appears when the writer finishes; an
-        // error or cancellation part-way discards it, leaving nothing behind.
-        let writer = try bridge.createFile(path: destinationPath)
+    public func copyEndpoint(forDestination path: String) -> CopyEndpoint? { .vault(bridge, path) }
 
-        do {
-            for try await chunk in chunks {
-                try Task.checkCancellation()
-                try writer.write(chunk)
-            }
-            try writer.finish()
-        } catch {
-            writer.abort()
-            throw error
-        }
-    }
 }

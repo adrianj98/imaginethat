@@ -111,40 +111,6 @@ const (
 	rcConflict = -12
 )
 
-// GocryptfsCopyFileIn copies a plaintext file from the local filesystem into
-// a vault at destPath. Blocks until done.
-//
-//export GocryptfsCopyFileIn
-func GocryptfsCopyFileIn(jobID C.int, destSession C.int, destPath *C.char, srcFilePath *C.char) C.int {
-	j, sess := getJob(jobID), getSession(destSession)
-	if j == nil || sess == nil {
-		return rcNoConfig
-	}
-	p := C.GoString(destPath)
-	// An identical file already there counts as done: these calls predate
-	// skips, and the app makes its own skip decision before calling them.
-	_, err := transfer.Copy(j.ctx, transfer.VaultDest(sess.s), p, xfer.OpenFile(C.GoString(srcFilePath)), j.options())
-	sess.dropFile(p)
-	sess.invalidateThumb(p)
-	return copyCode(err)
-}
-
-// GocryptfsCopyVaultIn copies a file from one open vault (srcSession, which
-// may be remote or Drive-backed) into another at destPath. Blocks until done.
-//
-//export GocryptfsCopyVaultIn
-func GocryptfsCopyVaultIn(jobID C.int, destSession C.int, destPath *C.char, srcSession C.int, srcPath *C.char) C.int {
-	j, dst, src := getJob(jobID), getSession(destSession), getSession(srcSession)
-	if j == nil || dst == nil || src == nil {
-		return rcNoConfig
-	}
-	p := C.GoString(destPath)
-	_, err := transfer.Copy(j.ctx, transfer.VaultDest(dst.s), p, src.s.Opener(C.GoString(srcPath)), j.options())
-	dst.dropFile(p)
-	dst.invalidateThumb(p)
-	return copyCode(err)
-}
-
 // GocryptfsOpenRemoteCached is GocryptfsOpenRemote with its reads kept in the
 // network cache in cacheDir (the one Drive vaults use), as ciphertext: read
 // again, or pinned with GocryptfsCacheFile, a file comes off disk.

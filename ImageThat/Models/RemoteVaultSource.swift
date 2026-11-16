@@ -135,35 +135,6 @@ public final class RemoteVaultSource: WritableMediaSource, @unchecked Sendable {
         return try await client.fileSize(vaultID: vaultID, path: item.url.path)
     }
 
-    public func readChunks(for item: MediaItem, chunkSize: Int) -> AsyncThrowingStream<Data, Error> {
-        let client = self.client, vaultID = self.vaultID, path = item.url.path
-        let local = cache
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    var offset: Int64 = 0
-                    while true {
-                        let chunk: Data
-                        if let local {
-                            chunk = try local.readRange(path: path, offset: offset, length: Int32(chunkSize))
-                        } else {
-                            chunk = try await client.readRange(vaultID: vaultID, path: path,
-                                                               offset: offset, length: chunkSize)
-                        }
-                        if chunk.isEmpty { break }
-                        offset += Int64(chunk.count)
-                        continuation.yield(chunk)
-                        if chunk.count < chunkSize { break }
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-
     public func createPlayerItem(for item: MediaItem) throws -> AVPlayerItem {
         let reader: any EncryptedRangeReading = cache ?? RemoteRangeReader(client: client, vaultID: vaultID)
         let loader = EncryptedResourceLoader(bridge: reader, relativePath: item.url.path)
@@ -218,18 +189,17 @@ public final class RemoteVaultSource: WritableMediaSource, @unchecked Sendable {
     /// The session that encrypts on this Mac, on a client-decrypt server.
     public var engineBridge: GocryptfsBridge? { client.engineBridge(vaultID: vaultID) }
 
-    public func existingFileSize(at path: String) async -> Int64? {
-        try? await client.fileSize(vaultID: vaultID, path: path)
+    /// A client-decrypt server's vault is opened in the engine and copied
+    /// like a local one; a server-decrypt server's goes through the server
+    /// connection, which `RemoteServerClient.unlock` has unlocked.
+    public func copyEndpoint(for item: MediaItem) -> CopyEndpoint? {
+        if let bridge = cache ?? engineBridge { return .vault(bridge, item.url.path) }
+        return .server(handle: client.handle, vaultID: vaultID, path: item.url.path)
     }
 
-    public func writeChunks<S: AsyncSequence>(_ chunks: S, to destinationPath: String, totalSize: Int64) async throws
-        where S.Element == Data {
-        try await client.upload(
-            vaultID: vaultID,
-            directory: parentDirectory(destinationPath),
-            name: (destinationPath as NSString).lastPathComponent,
-            chunks: chunks
-        ) { _ in }
+    public func copyEndpoint(forDestination path: String) -> CopyEndpoint? {
+        if let bridge = engineBridge { return .vault(bridge, path) }
+        return .server(handle: client.handle, vaultID: vaultID, path: path)
     }
 
     // MARK: - Private

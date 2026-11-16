@@ -94,12 +94,10 @@ enum TransferCenterTest {
             let payload = Data(repeating: 7, count: 3_000_000)
             let source = dir.appendingPathComponent("in.bin")
             try payload.write(to: source)
-            let dest = FolderSource(rootURL: dir)
             let total = Int64(payload.count)
+            let dest = FolderSource(rootURL: dir).copyEndpoint(forDestination: "out.bin")
             let batch = await finish(center, "Temp", [.init(name: "in.bin") { reporter in
-                reporter.report(done: 0, total: total)
-                let chunks = FolderSource(rootURL: dir).readChunks(for: MediaItem(url: source), chunkSize: 1_048_576)
-                try await dest.writeChunks(reporter.counting(chunks, total: total), to: "out.bin", totalSize: total)
+                try await AppState.copy(.file(source), to: dest, reporter: reporter)
             }])
             let written = try Data(contentsOf: dir.appendingPathComponent("out.bin"))
             check("a job copies the bytes", written == payload, "\(written.count) bytes")
@@ -140,96 +138,48 @@ enum TransferCenterTest {
         check("a skipped file isn't a failure", skipped.failedCount == 0 && skipped.skippedCount == 1, skipped.summary)
         check("a skipped file says so", skipped.summary.contains("1 already there"), skipped.summary)
 
-        await runWholeFileRetries(check)
-        await runFolderWrites(check)
+        // While the engine checks a copy, the batch says so.
+        var checking = TransferBatch(destination: "Photos", files: [TransferFile(name: "a.jpg")])
+        checking.files[0].state = .copying
+        checking.files[0].verifying = true
+        check("a file being checked shows as verifying", checking.summary.contains("verifying"), checking.summary)
+
+        await runFolderCopies(check)
 
         center.clearFinished()
         check("Clear Finished empties the list", center.batches.isEmpty, "\(center.batches.count) left")
     }
 
-    private static func quickRetry(attempts: Int = 40, landed: Bool = false,
-                                   _ send: @Sendable () async throws -> Void) async throws {
-        try await TransferRetry.run(attempts: attempts, baseDelay: .milliseconds(1), maxDelay: .milliseconds(1),
-                                    reporter: TransferReporter { _, _, _ in }, landed: { landed }, send)
-    }
-
-    private static func runWholeFileRetries(_ check: (String, Bool, String) -> Void) async {
-        let blips = Counter()
-        let survived: Bool
-        do {
-            try await quickRetry {
-                if blips.bump() < 3 { throw URLError(.networkConnectionLost) }
-            }
-            survived = true
-        } catch { survived = false }
-        check("an upload is sent again after a blip", survived && blips.count == 3, "\(blips.count) tries")
-
-        let refused = Counter()
-        var stopped = false
-        do {
-            try await quickRetry {
-                _ = refused.bump()
-                throw RemoteServerError.http(status: 403, message: "no")
-            }
-        } catch { stopped = true }
-        check("a refused upload isn't sent again", stopped && refused.count == 1, "\(refused.count) tries")
-
-        let endless = Counter()
-        var gaveUp = false
-        do {
-            try await quickRetry(attempts: 4) {
-                _ = endless.bump()
-                throw RemoteServerError.http(status: 503, message: "busy")
-            }
-        } catch { gaveUp = true }
-        check("an upload gives up in the end", gaveUp && endless.count == 4, "\(endless.count) tries")
-
-        let lost = Counter()
-        var landedOK = false
-        do {
-            try await quickRetry(landed: true) {
-                _ = lost.bump()
-                throw URLError(.timedOut)
-            }
-            landedOK = true
-        } catch {}
-        check("an upload whose reply was lost counts as done", landedOK && lost.count == 1, "\(lost.count) tries")
-
-        let shareError = NSError(domain: NSCocoaErrorDomain, code: 512, userInfo: [
-            NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EIO)),
-        ])
-        check("a share's I/O error can clear up", TransferRetry.isTransient(shareError), "")
-        check("cancelling isn't retried", !TransferRetry.isTransient(CancellationError()), "")
-        check("a full disk isn't retried",
-              !TransferRetry.isTransient(NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))), "")
-    }
-
-    private static func runFolderWrites(_ check: (String, Bool, String) -> Void) async {
+    /// Copies into a plain folder, through the Go engine.
+    private static func runFolderCopies(_ check: (String, Bool, String) -> Void) async {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("folder-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let out = dir.appendingPathComponent("out")
+        try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let folder = FolderSource(rootURL: dir)
-
-        let failing = AsyncThrowingStream<Data, Error> { continuation in
-            continuation.yield(Data(repeating: 1, count: 100))
-            continuation.finish(throwing: Boom())
+        let folder = FolderSource(rootURL: out)
+        func source(_ name: String, _ byte: UInt8, _ count: Int) -> URL {
+            let url = dir.appendingPathComponent(name)
+            try? Data(repeating: byte, count: count).write(to: url)
+            return url
         }
-        try? await folder.writeChunks(failing, to: "partial.bin", totalSize: 200)
-        let afterFailure = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? ["?"]
+        func copy(_ from: URL, to path: String) async throws -> Bool {
+            guard let to = folder.copyEndpoint(forDestination: path) else { return false }
+            return try await GocryptfsTransfer.copy(from: .file(from), to: to)
+        }
+
+        _ = try? await copy(dir.appendingPathComponent("missing.bin"), to: "partial.bin")
+        let afterFailure = (try? FileManager.default.contentsOfDirectory(atPath: out.path)) ?? ["?"]
         check("a failed folder copy leaves nothing", afterFailure.isEmpty, "\(afterFailure)")
 
-        func stream(_ byte: UInt8, _ count: Int) -> AsyncThrowingStream<Data, Error> {
-            AsyncThrowingStream { $0.yield(Data(repeating: byte, count: count)); $0.finish() }
-        }
-        try? await folder.writeChunks(stream(2, 50), to: "kept.bin", totalSize: 50)
-        var refused = false
-        do { try await folder.writeChunks(stream(3, 80), to: "kept.bin", totalSize: 80) } catch { refused = true }
-        let kept = try? Data(contentsOf: dir.appendingPathComponent("kept.bin"))
-        check("a folder copy won't replace a file", refused && kept == Data(repeating: 2, count: 50), "")
-        let knownSize = await folder.existingFileSize(at: "kept.bin")
-        let noSize = await folder.existingFileSize(at: "missing.bin")
-        check("a folder reports what is already there", knownSize == 50 && noSize == nil, "\(String(describing: knownSize))")
-        let left = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        let kept = source("kept.bin", 2, 50)
+        _ = try? await copy(kept, to: "kept.bin")
+        let skipped = (try? await copy(kept, to: "kept.bin")) ?? false
+        check("the same file again is skipped", skipped, "")
+        var conflict = false
+        do { _ = try await copy(source("other.bin", 3, 50), to: "kept.bin") } catch is TransferConflict { conflict = true } catch {}
+        let there = try? Data(contentsOf: out.appendingPathComponent("kept.bin"))
+        check("a folder copy won't replace a different file", conflict && there == Data(repeating: 2, count: 50), "")
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: out.path)) ?? []
         check("a folder copy cleans up its temp files", left == ["kept.bin"], "\(left)")
     }
 

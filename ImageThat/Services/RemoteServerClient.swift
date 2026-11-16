@@ -202,6 +202,17 @@ public final class RemoteServerClient: @unchecked Sendable {
         if http.statusCode == 401 { throw RemoteServerError.wrongPassword }
         try check(http, data)
         lock.withLock { passwords[vaultID] = password }
+        // Copies run in the Go engine on its own connection, so it unlocks
+        // the vault too, and unlocks again by itself when the server locks
+        // an idle session.
+        let rc = try await engine { h in
+            vaultID.withCString { v in
+                password.withCString { p in
+                    GocryptfsServerUnlock(h, UnsafeMutablePointer(mutating: v), UnsafeMutablePointer(mutating: p))
+                }
+            }
+        }
+        if rc != 0 { throw RemoteServerError(code: rc) }
     }
 
     /// Client-decrypt: opens the vault in this process over the logged-in
@@ -413,73 +424,6 @@ public final class RemoteServerClient: @unchecked Sendable {
             req.httpBody = data
             return req
         }
-    }
-
-    /// Streams chunks to the server as the request body, so a large video is
-    /// never held whole in memory (and never spooled to a temp file).
-    public func upload<S: AsyncSequence>(
-        vaultID: String, directory: String, name: String, chunks: S,
-        progress: @escaping @Sendable (Int64) -> Void
-    ) async throws where S.Element == Data {
-        if let bridge = try localVault(vaultID) {
-            let path = Self.join(directory, name)
-            let writer = try await offThread { try bridge.createFile(path: path) }
-            do {
-                var sent: Int64 = 0
-                for try await chunk in chunks {
-                    try await offThread { try writer.write(chunk) }
-                    sent += Int64(chunk.count)
-                    progress(sent)
-                }
-                try await offThread { try writer.finish() }
-            } catch {
-                writer.abort()
-                throw error
-            }
-            return
-        }
-        // A streamed body cannot be replayed after a 401, so make sure the
-        // server session is live first; this re-unlocks it if it expired.
-        _ = try await list(vaultID: vaultID, path: directory)
-
-        var input: InputStream?
-        var output: OutputStream?
-        Stream.getBoundStreams(withBufferSize: 1 << 20, inputStream: &input, outputStream: &output)
-        guard let input, let output else { throw RemoteServerError.badResponse }
-
-        var req = request("api/vaults/\(vaultID)/upload", method: "POST",
-                          query: ["path": directory, "name": name])
-        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        req.httpBodyStream = input
-        // Long uploads over a slow link must not trip the per-request timeout.
-        req.timeoutInterval = 3600
-
-        output.open()
-        let writer = Task {
-            defer { output.close() }
-            var sent: Int64 = 0
-            for try await chunk in chunks {
-                try await Self.write(chunk, to: output)
-                sent += Int64(chunk.count)
-                progress(sent)
-            }
-        }
-
-        let result: (Data, URLResponse)
-        do {
-            result = try await session.data(for: req)
-        } catch {
-            writer.cancel()
-            // A failed source read surfaces here as a truncated body; report
-            // the read error rather than the network one.
-            if case .failure(let readError) = await writer.result { throw readError }
-            throw error
-        }
-        writer.cancel()
-        if case .failure(let readError) = await writer.result, !(readError is CancellationError) {
-            throw readError
-        }
-        try check(try httpResponse(result.1), result.0)
     }
 
     private static func join(_ directory: String, _ name: String) -> String {

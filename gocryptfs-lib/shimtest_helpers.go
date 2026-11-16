@@ -13,6 +13,7 @@ import "C"
 
 import (
 	"errors"
+	"fmt"
 	"unsafe"
 )
 
@@ -248,18 +249,16 @@ func tJobProgress(j int) (done, total, retries int64, rc int) {
 	return int64(d), int64(t), int64(r), rc
 }
 
+// tCopyFileIn copies a plain file into a vault through GocryptfsCopy.
 func tCopyFileIn(j, dst int, dstPath, src string) int {
-	p, s := cstr(dstPath), cstr(src)
-	defer C.free(unsafe.Pointer(p))
-	defer C.free(unsafe.Pointer(s))
-	return int(GocryptfsCopyFileIn(C.int(j), C.int(dst), p, s))
+	return tCopy(j, fmt.Sprintf(`{"kind":"file","path":%q}`, src),
+		fmt.Sprintf(`{"kind":"vault","session":%d,"path":%q}`, dst, dstPath))
 }
 
+// tCopyVaultIn copies between two vaults through GocryptfsCopy.
 func tCopyVaultIn(j, dst int, dstPath string, src int, srcPath string) int {
-	p, s := cstr(dstPath), cstr(srcPath)
-	defer C.free(unsafe.Pointer(p))
-	defer C.free(unsafe.Pointer(s))
-	return int(GocryptfsCopyVaultIn(C.int(j), C.int(dst), p, C.int(src), s))
+	return tCopy(j, fmt.Sprintf(`{"kind":"vault","session":%d,"path":%q}`, src, srcPath),
+		fmt.Sprintf(`{"kind":"vault","session":%d,"path":%q}`, dst, dstPath))
 }
 
 func tCacheFile(j, id int, path string) int {

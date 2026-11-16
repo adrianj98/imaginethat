@@ -114,37 +114,6 @@ public final class GoogleDriveSource: WritableMediaSource, @unchecked Sendable {
         return known
     }
 
-    public func readChunks(for item: MediaItem, chunkSize: Int) -> AsyncThrowingStream<Data, Error> {
-        let service = self.service
-        let knownSize = item.url.host.flatMap { fileSizes[$0] }
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    let fileId = try self.extractFileId(from: item)
-                    let totalSize: Int64
-                    if let knownSize {
-                        totalSize = knownSize
-                    } else {
-                        totalSize = try await self.fileSize(for: item)
-                    }
-                    var offset: Int64 = 0
-                    while offset < totalSize {
-                        let toRead = Int(min(Int64(chunkSize), totalSize - offset))
-                        let chunk = try await service.readRange(fileId: fileId, offset: offset, length: toRead)
-                        if chunk.isEmpty { break }
-                        continuation.yield(chunk)
-                        offset += Int64(chunk.count)
-                        if chunk.count < toRead { break }
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-
     // MARK: - WritableMediaSource
 
     public func saveImage(_ imageData: Data, for item: MediaItem) async throws {
@@ -187,23 +156,16 @@ public final class GoogleDriveSource: WritableMediaSource, @unchecked Sendable {
         try await service.deleteFile(fileId: folderId)
     }
 
-    public func existingFileSize(at path: String) async -> Int64? {
-        let name = (path as NSString).lastPathComponent
-        return (try? await service.listFiles(in: folderId))?.first { $0.name == name }?.size
+    public func copyEndpoint(for item: MediaItem) -> CopyEndpoint? {
+        guard let fileID = try? extractFileId(from: item), service.accountHandle > 0 else { return nil }
+        return .drive(handle: service.accountHandle, fileID: fileID)
     }
 
-    public func writeChunks<S: AsyncSequence>(_ chunks: S, to destinationPath: String, totalSize: Int64) async throws
-        where S.Element == Data
-    {
-        var data = Data()
-        data.reserveCapacity(Int(min(totalSize, Int64(Int.max))))
-
-        for try await chunk in chunks {
-            data.append(chunk)
-        }
-
-        let fileName = (destinationPath as NSString).lastPathComponent
-        _ = try await service.uploadFile(name: fileName, parentId: folderId, data: data, mimeType: mimeTypeForName(fileName))
+    /// Copies land in this folder, under the file's name.
+    public func copyEndpoint(forDestination path: String) -> CopyEndpoint? {
+        guard service.accountHandle > 0 else { return nil }
+        return .driveFolder(handle: service.accountHandle, rootID: folderId,
+                            path: (path as NSString).lastPathComponent)
     }
 
     // MARK: - Helpers

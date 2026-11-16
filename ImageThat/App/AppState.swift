@@ -564,9 +564,7 @@ public class AppState: ObservableObject {
             TransferCenter.Job(name: url.lastPathComponent) { reporter in
                 let name = url.lastPathComponent
                 let destPath = dest.currentPath.isEmpty ? name : "\(dest.currentPath)/\(name)"
-                let localSource = FolderSource(rootURL: url.deletingLastPathComponent())
-                try await Self.copyFile(from: localSource, item: MediaItem(url: url), engine: .file(url),
-                                        to: dest, at: destPath, reporter: reporter)
+                try await Self.copy(.file(url), to: dest.copyEndpoint(forDestination: destPath), reporter: reporter)
             }
         }
         let destination = dest.currentPath.isEmpty ? dest.rootDisplayName : "\(dest.rootDisplayName)/\(dest.currentPath)"
@@ -604,23 +602,17 @@ public class AppState: ObservableObject {
             return
         }
 
-        // Cross-source → copy in the Go engine (retries and resumes on read
-        // errors; the file appears only once complete)
-        let from: EngineCopySource
+        // Cross-source → copy in the Go engine
+        let from: CopyEndpoint
         if transfer.isVault, let bridge = vaultBridges[transfer.sourceRootPath] {
             from = .vault(bridge, transfer.itemRelativePath)
         } else {
-            let rootURL = URL(fileURLWithPath: transfer.sourceRootPath)
-            from = .file(rootURL.appendingPathComponent(transfer.itemRelativePath))
+            from = .file(URL(fileURLWithPath: transfer.sourceRootPath).appendingPathComponent(transfer.itemRelativePath))
         }
         let destFileName = (transfer.itemRelativePath as NSString).lastPathComponent
         let destPath = destVaultPath.isEmpty ? destFileName : "\(destVaultPath)/\(destFileName)"
         let job = TransferCenter.Job(name: destFileName) { reporter in
-            if let size = try? from.size() {
-                reporter.report(done: 0, total: size)
-                try await Self.checkDestination(destSource, destPath, sourceSize: size)
-            }
-            try await Self.engineCopy(from, into: destBridge, at: destPath, reporter: reporter)
+            try await Self.copy(from, to: .vault(destBridge, destPath), reporter: reporter)
         }
         transfers.start(destination: sidebarItem.name, jobs: [job]) { [weak self] batch in
             self?.copiesFinished(batch, fallback: destSource)
@@ -1621,11 +1613,7 @@ extension AppState {
 
         let ext = (transfer.itemRelativePath as NSString).pathExtension.lowercased()
         let mediaType: MediaType = SupportedFormats.videoExtensions.contains(ext) ? .video : .image
-        let sourceSource: any MediaSource
-        let sourceItem: MediaItem
-        // Set when the Go engine can read the source itself, for a copy into a
-        // local vault that retries and resumes.
-        var engineSource: EngineCopySource?
+        let from: CopyEndpoint?
         if let location = URL(string: transfer.sourceRootPath).flatMap(RemoteLocation.parse),
            let vaultID = location.vaultID, let client = serverClients[location.server] {
             if transfer.sourceRootPath == sidebarItem.url.absoluteString,
@@ -1634,122 +1622,47 @@ extension AppState {
                 return
             }
             let cache = remoteCaches[RemoteLocation.passwordKey(server: location.server, vaultID: vaultID)]
-            sourceSource = RemoteVaultSource(client: client, vaultID: vaultID, vaultName: "", cache: cache)
-            sourceItem = MediaItem(name: (transfer.itemRelativePath as NSString).lastPathComponent,
-                                   url: RemoteVaultSource.itemURL(transfer.itemRelativePath), mediaType: mediaType)
-            if let cache { engineSource = .vault(cache, transfer.itemRelativePath) }
+            let source = RemoteVaultSource(client: client, vaultID: vaultID, vaultName: "", cache: cache)
+            from = source.copyEndpoint(for: MediaItem(name: (transfer.itemRelativePath as NSString).lastPathComponent,
+                                                      url: RemoteVaultSource.itemURL(transfer.itemRelativePath),
+                                                      mediaType: mediaType))
         } else if transfer.isVault, let bridge = vaultBridges[transfer.sourceRootPath] {
-            sourceSource = VaultSource(bridge: bridge, currentPath: "")
-            sourceItem = MediaItem(name: (transfer.itemRelativePath as NSString).lastPathComponent,
-                                   url: RemoteVaultSource.itemURL(transfer.itemRelativePath), mediaType: mediaType)
-            engineSource = .vault(bridge, transfer.itemRelativePath)
+            from = .vault(bridge, transfer.itemRelativePath)
         } else if !transfer.isVault {
-            let rootURL = URL(fileURLWithPath: transfer.sourceRootPath)
-            sourceSource = FolderSource(rootURL: rootURL)
-            sourceItem = MediaItem(url: rootURL.appendingPathComponent(transfer.itemRelativePath))
-            engineSource = .file(sourceItem.url)
+            from = .file(URL(fileURLWithPath: transfer.sourceRootPath).appendingPathComponent(transfer.itemRelativePath))
         } else {
             return
         }
 
         let name = (transfer.itemRelativePath as NSString).lastPathComponent
         let fullPath = destPath.isEmpty ? name : "\(destPath)/\(name)"
-        let engineCopySource = engineSource
+        let to = destSource.copyEndpoint(forDestination: fullPath)
         let job = TransferCenter.Job(name: name) { reporter in
-            try await Self.copyFile(from: sourceSource, item: sourceItem, engine: engineCopySource,
-                                    to: destSource, at: fullPath, reporter: reporter)
+            try await Self.copy(from, to: to, reporter: reporter)
         }
         transfers.start(destination: sidebarItem.name, jobs: [job]) { [weak self] batch in
             self?.copiesFinished(batch, fallback: destSource)
         }
     }
 
-    // MARK: - Engine copies and offline caching
+    // MARK: - Copies and offline caching
 
-    enum EngineCopySource: Sendable {
-        case file(URL)
-        case vault(GocryptfsBridge, String)
-
-        func size() throws -> Int64 {
-            switch self {
-            case .file(let url):
-                return (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
-            case .vault(let bridge, let path):
-                return try bridge.fileSize(path: path)
-            }
-        }
+    /// A copy whose ends the engine can't name, such as a vault that isn't
+    /// open any more.
+    public struct CopyUnsupported: LocalizedError {
+        public var errorDescription: String? { "This file can't be copied there" }
     }
 
-    /// Copies one file by the most fault-tolerant route the two ends allow.
-    nonisolated static func copyFile(from source: any MediaSource, item: MediaItem, engine: EngineCopySource?,
-                                     to dest: any WritableMediaSource, at destPath: String,
-                                     reporter: TransferReporter) async throws {
-        let bridge = (dest as? VaultSource)?.bridge ?? (dest as? DriveVaultSource)?.bridge
-            ?? (dest as? RemoteVaultSource)?.engineBridge
-        if let engine, let bridge {
-            // Asking for the size must not fail a copy the engine would retry.
-            if let size = try? await source.fileSize(for: item) {
-                reporter.report(done: 0, total: size)
-                try await checkDestination(dest, destPath, sourceSize: size)
-            }
-            try await engineCopy(engine, into: bridge, at: destPath, reporter: reporter)
-            return
+    /// Copies one file in the Go engine, which retries and resumes through
+    /// network trouble, commits only a whole file and checks the copy
+    /// against its source. An identical file already there is reported as
+    /// skipped; a different one is a conflict and is left alone.
+    public nonisolated static func copy(_ from: CopyEndpoint?, to: CopyEndpoint?, reporter: TransferReporter) async throws {
+        guard let from, let to else { throw CopyUnsupported() }
+        let skipped = try await GocryptfsTransfer.copy(from: from, to: to) { done, total, retries, verifying in
+            reporter.report(done: done, total: total, retries: retries, verifying: verifying)
         }
-
-        let sizeOnce = SizeOnce()
-        try await TransferRetry.run(reporter: reporter, landed: {
-            guard let size = sizeOnce.value else { return false }
-            return await dest.existingFileSize(at: destPath) == size
-        }) {
-            let size = try await source.fileSize(for: item)
-            if sizeOnce.set(size) {
-                reporter.report(done: 0, total: size)
-                try await checkDestination(dest, destPath, sourceSize: size)
-            }
-            let chunks = source.readChunks(for: item, chunkSize: 1_048_576)
-            try await dest.writeChunks(reporter.counting(chunks, total: size), to: destPath, totalSize: size)
-        }
-    }
-
-    /// Re-running a batch must not redo or fail the files that made it last
-    /// time. A file of another size under the same name is someone else's.
-    nonisolated static func checkDestination(_ dest: any WritableMediaSource, _ path: String,
-                                             sourceSize: Int64) async throws {
-        guard let existing = await dest.existingFileSize(at: path) else { return }
-        if existing == sourceSize { throw TransferSkip(size: existing) }
-        throw TransferConflict(name: (path as NSString).lastPathComponent)
-    }
-
-    /// The source's size, kept from the first attempt that learned it.
-    private final class SizeOnce: @unchecked Sendable {
-        private let lock = NSLock()
-        private var size: Int64?
-
-        var value: Int64? { lock.withLock { size } }
-
-        /// True the first time only.
-        func set(_ value: Int64) -> Bool {
-            lock.withLock {
-                guard size == nil else { return false }
-                size = value
-                return true
-            }
-        }
-    }
-
-    /// Copies one file into a local or Drive vault through the Go engine.
-    /// Reads that fail transiently (a network share, a remote server) are
-    /// retried with backoff and resume where they stopped, and the file
-    /// appears only once every byte is in.
-    nonisolated static func engineCopy(_ from: EngineCopySource, into dest: GocryptfsBridge, at destPath: String,
-                                       reporter: TransferReporter) async throws {
-        let report: @Sendable (Int64, Int64, Int64) -> Void = { reporter.report(done: $0, total: $1, retries: $2) }
-        switch from {
-        case .file(let url):
-            try await GocryptfsTransfer.copyFile(url, into: dest, at: destPath, onProgress: report)
-        case .vault(let source, let path):
-            try await GocryptfsTransfer.copy(from: source, path: path, into: dest, at: destPath, onProgress: report)
-        }
+        if skipped { throw TransferSkip(size: reporter.total) }
     }
 
     /// Opens the remote vault a second time in ciphertext mode with a file

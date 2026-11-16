@@ -134,24 +134,19 @@ struct IntegrationTest {
 
         do {
             let bridge = try GocryptfsBridge(vaultPath: vaultDir, password: "testpass123")
-            let vaultSource = VaultSource(bridge: bridge)
 
             // A marker that cannot occur in ciphertext by accident.
             var payload = Data()
             for i in 0..<(3 * 1024 * 1024 + 123) { payload.append(UInt8((i * 7 + 3) & 0xff)) }
             let marker = payload.subdata(in: 4096..<4160)
 
-            let chunks = AsyncThrowingStream<Data, Error> { continuation in
-                var offset = 0
-                while offset < payload.count {
-                    let end = min(offset + 256 * 1024, payload.count)
-                    continuation.yield(payload.subdata(in: offset..<end))
-                    offset = end
-                }
-                continuation.finish()
-            }
-            try await vaultSource.writeChunks(chunks, to: "imported.bin", totalSize: Int64(payload.count))
-
+            let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("imagethat-import-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: scratch) }
+            let sourceFile = scratch.appendingPathComponent("payload.bin")
+            try payload.write(to: sourceFile)
+            let skippedFirst = try await GocryptfsTransfer.copy(from: .file(sourceFile), to: .vault(bridge, "imported.bin"))
+            check("an import is copied, not skipped", !skippedFirst)
             let back = try bridge.decryptFile(path: "imported.bin")
             check("streamed import reads back", back == payload, "got \(back.count) bytes, want \(payload.count)")
 
@@ -165,19 +160,38 @@ struct IntegrationTest {
             }
             check("no plaintext in the vault directory after import", leaked.isEmpty, "found in \(leaked)")
 
-            // An import that fails part-way leaves no entry behind.
-            let failing = AsyncThrowingStream<Data, Error> { continuation in
-                continuation.yield(payload.subdata(in: 0..<70000))
-                continuation.finish(throwing: MediaError.failedToSaveImage("simulated source failure"))
-            }
+            // The same file again is left alone; a different one of the same
+            // size under that name is a conflict, and the first stays.
+            let skippedAgain = try await GocryptfsTransfer.copy(from: .file(sourceFile), to: .vault(bridge, "imported.bin"))
+            check("an identical file already there is skipped", skippedAgain)
+            var other = payload
+            other[100] ^= 0xff
+            let otherFile = scratch.appendingPathComponent("other.bin")
+            try other.write(to: otherFile)
             do {
-                try await vaultSource.writeChunks(failing, to: "aborted.bin", totalSize: Int64(payload.count))
+                try await GocryptfsTransfer.copy(from: .file(otherFile), to: .vault(bridge, "imported.bin"))
+                check("a different file under the same name is a conflict", false, "copied")
+            } catch is TransferConflict {
+                check("a different file under the same name is a conflict", true)
+            }
+            check("the file already there is untouched", (try bridge.decryptFile(path: "imported.bin")) == payload)
+
+            // An import whose source can't be read leaves no entry behind.
+            do {
+                try await GocryptfsTransfer.copy(from: .file(scratch.appendingPathComponent("missing.bin")),
+                                                 to: .vault(bridge, "aborted.bin"))
                 check("failed import throws", false)
             } catch {
                 check("failed import throws", true)
             }
             let names = Set(try bridge.listDirectory().map(\.name))
             check("aborted import leaves no entry", !names.contains("aborted.bin"), "got \(names)")
+
+            // A vault file exported to a plain folder arrives whole.
+            let exported = try await GocryptfsTransfer.copy(from: .vault(bridge, "imported.bin"),
+                                                            to: .dir(root: scratch, path: "export/imported.bin"))
+            check("an export to a plain folder is copied", !exported)
+            check("the exported file matches", (try? Data(contentsOf: scratch.appendingPathComponent("export/imported.bin"))) == payload)
 
             try bridge.deleteFile(path: "imported.bin")
             check("imported file deleted", !(try bridge.listDirectory().map(\.name).contains("imported.bin")))
@@ -204,12 +218,6 @@ struct IntegrationTest {
                 let thumb = try await vaultSource.loadThumbnail(for: imgItem, size: CGSize(width: 50, height: 50))
                 check("VaultSource loadThumbnail works", thumb.size.width > 0)
 
-                let plainSize = try await vaultSource.fileSize(for: imgItem)
-                let existing = await vaultSource.existingFileSize(at: imgItem.url.path)
-                let missing = await vaultSource.existingFileSize(at: "not-there.png")
-                check("a vault reports the plaintext size of what is there", existing == plainSize,
-                      "got \(String(describing: existing)), want \(plainSize)")
-                check("a vault reports nothing for a missing file", missing == nil)
             }
         } catch {
             check("VaultSource operations", false, error.localizedDescription)

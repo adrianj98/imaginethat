@@ -133,6 +133,7 @@ private struct FileRow: View {
         case .queued: return "Waiting"
         case .copying:
             let done = ByteCountFormatter.string(fromByteCount: file.done, countStyle: .file)
+            if file.verifying { return "Verifying, \(done) of \(size)" }
             return file.retries > 0 ? "\(done) of \(size), \(file.retries) retries" : "\(done) of \(size)"
         case .done: return size
         case .cancelled: return "Cancelled"

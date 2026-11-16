@@ -49,10 +49,6 @@ public final class DriveVaultSource: WritableMediaSource, @unchecked Sendable {
         try await vault.fileSize(for: item)
     }
 
-    public func readChunks(for item: MediaItem, chunkSize: Int) -> AsyncThrowingStream<Data, Error> {
-        vault.readChunks(for: item, chunkSize: chunkSize)
-    }
-
     public func createPlayerItem(for item: MediaItem) throws -> AVPlayerItem {
         try vault.createPlayerItem(for: item)
     }
@@ -93,14 +89,10 @@ public final class DriveVaultSource: WritableMediaSource, @unchecked Sendable {
         try await vault.deleteCurrentDirectory()
     }
 
-    public func existingFileSize(at path: String) async -> Int64? {
-        await vault.existingFileSize(at: path)
-    }
+    public func copyEndpoint(for item: MediaItem) -> CopyEndpoint? { .vault(bridge, item.url.path) }
 
-    public func writeChunks<S: AsyncSequence>(_ chunks: S, to destinationPath: String, totalSize: Int64) async throws
-        where S.Element == Data {
-        try await vault.writeChunks(chunks, to: destinationPath, totalSize: totalSize)
-    }
+    public func copyEndpoint(forDestination path: String) -> CopyEndpoint? { .vault(bridge, path) }
+
 }
 
 extension GocryptfsBridge {

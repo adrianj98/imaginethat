@@ -30,8 +30,14 @@ public struct TransferFile: Identifiable, Sendable {
     public var total: Int64 = 0
     /// Reads the engine has had to retry so far.
     public var retries: Int64 = 0
+    /// The engine is checking the copy against its source.
+    public var verifying = false
     public var state: TransferState = .queued
     public var startTime: Date?
+
+    public init(name: String) {
+        self.name = name
+    }
 
     public var isFailed: Bool {
         if case .failed = state { return true }
@@ -46,6 +52,11 @@ public struct TransferBatch: Identifiable, Sendable {
     public let startTime = Date()
     public var files: [TransferFile]
     public var isRunning = true
+
+    public init(destination: String, files: [TransferFile]) {
+        self.destination = destination
+        self.files = files
+    }
 
     public var copiedCount: Int { files.filter { $0.state == .done }.count }
     public var failedCount: Int { files.filter(\.isFailed).count }
@@ -73,7 +84,13 @@ public struct TransferBatch: Identifiable, Sendable {
         if skippedCount > 0 { parts.append("\(skippedCount) already there") }
         if failedCount > 0 { parts.append("\(failedCount) failed") }
         if !isRunning, cancelledCount > 0 { parts.append("\(cancelledCount) cancelled") }
-        if isRunning, let file = currentFile, file.retries > 0 { parts.append("retrying") }
+        if isRunning, let file = currentFile {
+            if file.verifying {
+                parts.append("verifying")
+            } else if file.retries > 0 {
+                parts.append("retrying")
+            }
+        }
         return parts.joined(separator: " · ")
     }
 }
@@ -81,53 +98,29 @@ public struct TransferBatch: Identifiable, Sendable {
 /// Hands one file's progress to the TransferCenter, at most five times a
 /// second however fast the bytes arrive.
 public final class TransferReporter: @unchecked Sendable {
-    private let send: @Sendable (Int64, Int64, Int64) -> Void
+    private let send: @Sendable (Int64, Int64, Int64, Bool) -> Void
     private let lock = NSLock()
     private var lastSent = Date.distantPast
-    private var counted: Int64 = 0
-    private var total: Int64 = 0
-    private var retries: Int64 = 0
+    private var lastTotal: Int64 = 0
 
-    public init(send: @escaping @Sendable (Int64, Int64, Int64) -> Void) {
+    public init(send: @escaping @Sendable (Int64, Int64, Int64, Bool) -> Void) {
         self.send = send
     }
 
-    /// `retries` is the engine's own count; leave it out to keep the count
-    /// from `startingOver`.
-    public func report(done: Int64, total: Int64, retries: Int64? = nil) {
+    /// The file's size as last reported.
+    public var total: Int64 { lock.withLock { lastTotal } }
+
+    public func report(done: Int64, total: Int64, retries: Int64 = 0, verifying: Bool = false) {
         lock.lock()
         let now = Date()
-        let due = now.timeIntervalSince(lastSent) >= 0.2
+        // A finished file always gets through: a fast copy may end inside the
+        // 0.2 s window, and dropping that report would leave its size unknown.
+        let finished = total > 0 && done >= total
+        let due = finished || now.timeIntervalSince(lastSent) >= 0.2
         if due { lastSent = now }
-        if let retries { self.retries = retries }
-        self.total = total
-        let count = self.retries
+        lastTotal = total
         lock.unlock()
-        if due { send(done, total, count) }
-    }
-
-    /// The file is being sent again from its first byte.
-    public func startingOver() {
-        lock.lock()
-        counted = 0
-        retries += 1
-        lastSent = Date()
-        let (total, count) = (self.total, retries)
-        lock.unlock()
-        send(0, total, count)
-    }
-
-    /// Passes chunks through, reporting the bytes handed to the destination.
-    public func counting(_ chunks: AsyncThrowingStream<Data, Error>,
-                         total: Int64) -> AsyncMapSequence<AsyncThrowingStream<Data, Error>, Data> {
-        chunks.map { [self] chunk in
-            lock.lock()
-            counted += Int64(chunk.count)
-            let done = counted
-            lock.unlock()
-            report(done: done, total: total)
-            return chunk
-        }
+        if due { send(done, total, retries, verifying) }
     }
 }
 
@@ -208,14 +201,15 @@ public final class TransferCenter: ObservableObject {
                 $0.files[index].state = .copying
                 $0.files[index].startTime = Date()
             }
-            let reporter = TransferReporter { [weak self] done, total, retries in
-                Task { @MainActor in self?.progress(id, index, done, total, retries) }
+            let reporter = TransferReporter { [weak self] done, total, retries, verifying in
+                Task { @MainActor in self?.progress(id, index, done, total, retries, verifying) }
             }
             do {
                 try await job.run(reporter)
                 update(id) {
                     $0.files[index].state = .done
                     $0.files[index].done = $0.files[index].total
+                    $0.files[index].verifying = false
                 }
             } catch let skip as TransferSkip {
                 update(id) {
@@ -231,12 +225,14 @@ public final class TransferCenter: ObservableObject {
     }
 
     /// Progress arrives on its own tasks, so some can land after the file ended.
-    private func progress(_ id: UUID, _ index: Int, _ done: Int64, _ total: Int64, _ retries: Int64) {
+    private func progress(_ id: UUID, _ index: Int, _ done: Int64, _ total: Int64, _ retries: Int64,
+                          _ verifying: Bool) {
         update(id) {
             guard $0.files[index].state == .copying else { return }
             $0.files[index].done = done
             $0.files[index].total = total
             $0.files[index].retries = retries
+            $0.files[index].verifying = verifying
         }
     }
 
@@ -257,66 +253,4 @@ public final class TransferCenter: ObservableObject {
         batches.removeAll { !$0.isRunning }
         work = work.filter { tasks[$0.key] != nil }
     }
-}
-
-/// Sends a whole file again after a failure that may clear up. For copies the
-/// Go engine cannot take: it retries and resumes by itself. The waits match
-/// the engine's, about five minutes in all.
-public enum TransferRetry {
-    public static func run(attempts: Int = 40,
-                           baseDelay: Duration = .milliseconds(250),
-                           maxDelay: Duration = .seconds(8),
-                           reporter: TransferReporter,
-                           landed: @Sendable () async -> Bool,
-                           _ send: @Sendable () async throws -> Void) async throws {
-        var failures = 0
-        var delay = baseDelay
-        while true {
-            do {
-                return try await send()
-            } catch {
-                failures += 1
-                guard failures < attempts, isTransient(error) else {
-                    // The upload may have landed and only the reply been lost.
-                    if failures > 1, await landed() { return }
-                    throw error
-                }
-            }
-            try await Task.sleep(for: delay)
-            delay = min(delay * 2, maxDelay)
-            if await landed() { return }
-            reporter.startingOver()
-        }
-    }
-
-    public static func isTransient(_ error: Error) -> Bool {
-        if let server = error as? RemoteServerError {
-            switch server {
-            case .unreachable: return true
-            case .http(let status, _): return status >= 500 || status == 408 || status == 429
-            default: return false
-            }
-        }
-        if let url = error as? URLError {
-            return transientURLCodes.contains(url.code)
-        }
-        let nsError = error as NSError
-        if nsError.domain == NSPOSIXErrorDomain {
-            return transientPOSIXCodes.contains(Int32(nsError.code))
-        }
-        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
-            return isTransient(underlying)
-        }
-        return false
-    }
-
-    private static let transientURLCodes: Set<URLError.Code> = [
-        .timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost,
-        .cannotFindHost, .dnsLookupFailed, .resourceUnavailable,
-    ]
-
-    private static let transientPOSIXCodes: Set<Int32> = [
-        EIO, ETIMEDOUT, ENETDOWN, ENETUNREACH, ENETRESET, EHOSTDOWN, EHOSTUNREACH,
-        ECONNRESET, ECONNABORTED, ECONNREFUSED, EPIPE, ESTALE,
-    ]
 }

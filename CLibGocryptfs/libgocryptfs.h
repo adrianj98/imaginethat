@@ -115,10 +115,6 @@ extern int GocryptfsJobNew(void);
 extern int GocryptfsJobProgress(int jobID, int64_t* done, int64_t* total, int64_t* retries);
 extern void GocryptfsJobCancel(int jobID);
 extern void GocryptfsJobFree(int jobID);
-// Copy a plaintext file on disk into a vault.
-extern int GocryptfsCopyFileIn(int jobID, int destSession, char* destPath, char* srcFilePath);
-// Copy a file from one open vault (local, Drive or remote) into another.
-extern int GocryptfsCopyVaultIn(int jobID, int destSession, char* destPath, int srcSession, char* srcPath);
 // Copy one file between any two places, described in JSON (see
 // gocryptfs-lib/copyspec.go), and check the copy against its source.
 // Returns 0 copied, 1 skipped (an identical file was already there), or a

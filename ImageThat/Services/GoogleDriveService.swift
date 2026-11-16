@@ -86,6 +86,10 @@ public final class GoogleDriveService: @unchecked Sendable {
 
     private init() {}
 
+    /// The signed-in account's engine handle, 0 when signed out. Copies to
+    /// and from plain Drive folders run on it.
+    var accountHandle: Int32 { lock.withLock { account } }
+
     // MARK: - Connection state
 
     public var isConnected: Bool { lock.withLock { account > 0 } }

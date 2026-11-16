@@ -35,11 +35,6 @@ public protocol MediaSource: Sendable {
     /// Get the plaintext size of a file
     func fileSize(for item: MediaItem) async throws -> Int64
 
-    /// Stream file content as a sequence of Data chunks.
-    func readChunks(for item: MediaItem, chunkSize: Int) -> AsyncThrowingStream<Data, Error>
-
-    /// Default chunk size for streaming reads (256 KB)
-    static var defaultChunkSize: Int { get }
 
     /// Parts of the file held in the network cache, as fractions of its
     /// length (0...1). Empty when the source keeps none.
@@ -49,10 +44,14 @@ public protocol MediaSource: Sendable {
     /// opening it (how the viewer prebuffers the next video). Blocks until
     /// done; does nothing where the file is already on disk.
     func prefetch(_ item: MediaItem) async
+
+    /// Where a copy reads `item` from, for the Go engine; nil when this
+    /// source can't be copied from.
+    func copyEndpoint(for item: MediaItem) -> CopyEndpoint?
 }
 
 public extension MediaSource {
-    static var defaultChunkSize: Int { 262_144 }
+    func copyEndpoint(for item: MediaItem) -> CopyEndpoint? { nil }
 
     func cachedRanges(for item: MediaItem) async -> [ClosedRange<Double>] { [] }
 
@@ -98,11 +97,7 @@ public protocol WritableMediaSource: MediaSource {
     /// Delete the current directory
     func deleteCurrentDirectory() async throws
 
-    /// Write a sequence of Data chunks to destinationPath within this source.
-    func writeChunks<S: AsyncSequence>(_ chunks: S, to destinationPath: String, totalSize: Int64) async throws
-        where S.Element == Data
-
-    /// The size of the file at `path` within this source, or nil when there
-    /// is none or it can't be told right now.
-    func existingFileSize(at path: String) async -> Int64?
+    /// Where a copy into this source writes a file at `path`, for the Go
+    /// engine; nil when this source can't take copies.
+    func copyEndpoint(forDestination path: String) -> CopyEndpoint?
 }
