@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 // openWritable unlocks a private, writable copy of the main test vault, so a
@@ -403,3 +404,31 @@ func TestWritesRejectedOnClosedSession(t *testing.T) {
 		t.Errorf("Move: got %v, want ErrClosed", err)
 	}
 }
+
+// A source that reports it was cut off (an HTTP body whose connection
+// dropped returns io.ErrUnexpectedEOF) must fail the write, not be taken for
+// a short last block and saved as a whole file.
+func TestCreateFailsOnACutOffSource(t *testing.T) {
+	s, dir := openWritable(t)
+	cut := io.MultiReader(bytes.NewReader(patternBytes(31, 10_000)), errReaderOnce{io.ErrUnexpectedEOF})
+	if _, err := s.Create("cut.bin", cut); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("Create from a cut-off source = %v, want io.ErrUnexpectedEOF", err)
+	}
+	if _, err := s.FileSize("cut.bin"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a cut-off write left a file: %v", err)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), uploadTempPrefix) {
+			t.Errorf("temp file left: %s", e.Name())
+		}
+	}
+	// Short reads that end in a clean EOF are still a whole file.
+	if n, err := s.Create("short-reads.bin", iotest.OneByteReader(bytes.NewReader(patternBytes(32, 5000)))); err != nil || n != 5000 {
+		t.Errorf("one byte at a time: %d, %v", n, err)
+	}
+}
+
+type errReaderOnce struct{ err error }
+
+func (e errReaderOnce) Read([]byte) (int, error) { return 0, e.err }

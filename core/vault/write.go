@@ -2,7 +2,6 @@ package vault
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -143,7 +142,7 @@ func (s *Session) encryptStream(w io.Writer, r io.Reader) (int64, error) {
 	)
 
 	for {
-		n, readErr := io.ReadFull(r, buf)
+		n, readErr := readBlock(r, buf)
 		if n > 0 {
 			if !headerOut {
 				header = contentenc.RandomHeader()
@@ -163,12 +162,30 @@ func (s *Session) encryptStream(w io.Writer, r io.Reader) (int64, error) {
 			total += int64(n)
 		}
 		if readErr != nil {
-			if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+			if readErr == io.EOF {
 				return total, nil
 			}
 			return total, fmt.Errorf("read source: %w", readErr)
 		}
 	}
+}
+
+// readBlock fills buf from r. It returns io.EOF, with whatever came before
+// it, only when r ended cleanly; any other error is passed on as it is.
+// io.ReadFull is not used because it reports a clean early end as
+// io.ErrUnexpectedEOF, the same error an HTTP body gives when its connection
+// drops, and the two must not be confused: one is the last block of a file,
+// the other is a file cut short.
+func readBlock(r io.Reader, buf []byte) (int, error) {
+	n := 0
+	for n < len(buf) {
+		m, err := r.Read(buf[n:])
+		n += m
+		if err != nil {
+			return n, err
+		}
+	}
+	return n, nil
 }
 
 // Mkdir creates a directory in the vault, including its gocryptfs.diriv.
