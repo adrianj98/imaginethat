@@ -151,16 +151,25 @@ var decryptDown = copyPath{name: "server-decrypt down", setup: func(t *testing.T
 	return r
 }}
 
+// decryptDeadline is the hang limit here. The server decrypts every request,
+// and a verified copy reads the file three times (copy, source again, copy
+// back); under the race detector with the whole table running, a healthy
+// copy can pass the usual 10s.
+const decryptDeadline = 30 * time.Second
+
 func TestCopyFaultsServerDecrypt(t *testing.T) {
 	for _, sc := range wireFaults(faultSize, faulttest.Down) {
+		sc.deadline = decryptDeadline
 		runScenario(t, decryptDown, faultSize, sc)
 	}
 	runScenario(t, decryptDown, faultSize, scenario{
-		name: "truncated response",
-		arm:  armProxy(faulttest.Truncate(faultSize / 2)),
-		want: recovers,
+		name:     "truncated response",
+		arm:      armProxy(faulttest.Truncate(faultSize / 2)),
+		want:     recovers,
+		deadline: decryptDeadline,
 	})
 	for _, sc := range wireFaults(faultSize, faulttest.Up) {
+		sc.deadline = decryptDeadline
 		runScenario(t, decryptUp, faultSize, sc)
 	}
 }
