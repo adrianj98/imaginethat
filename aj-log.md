@@ -863,3 +863,10 @@ User request: "lets do this next steps". Design settled in chat, and the user ch
 - **Staging:** one plan, built in order. **docs/superpowers/plans/2026-11-13-copies-in-go-with-verification.md (new):** 8 tasks.
 - **"pull main" (twice):** already up to date both times. Local main is 3 commits ahead of origin: my review fixes plus another session's clipboard-copy feature and its merge.
 - **No code changed.**
+
+## 2026-11-15 — Copies in Go, task 1: hashing, sampled compare, verify phase
+Building `docs/superpowers/plans/2026-11-13-copies-in-go-with-verification.md`, on main as before.
+- **core/xfer/content.go (new):** `Hash` (SHA-256 of a source, read through the retrying Reader), `SamplesEqual` (compares sizes and 64 KiB at the start, the end and six evenly spaced places; files up to 512 KiB are compared whole), and a `Phase` on `Progress` (`PhaseCopy`, `PhaseVerify`) so the apps can show "Verifying".
+- **core/xfer/xfer.go:** `Reader.SetOffset`, so a sampled compare can read parts of a file with the same retries; `Progress.Reset` returns the phase to copy.
+- **Test documents the limit:** a change that falls between two samples is not seen. That is accepted for the re-run skip only; new copies get the full check (task 2).
+- **Checked:** watched the tests fail to compile first; `go test -race ./xfer/` passes; `make core-test` passes.

@@ -94,6 +94,7 @@ func (o *Options) defaults() {
 // Progress is safe to read from another goroutine while a copy runs.
 type Progress struct {
 	done, total, retries atomic.Int64
+	phase                phaseOf
 }
 
 // Snapshot returns bytes delivered, the source size (0 until known) and how
@@ -107,6 +108,7 @@ func (p *Progress) Reset() {
 	p.done.Store(0)
 	p.total.Store(0)
 	p.retries.Store(0)
+	p.SetPhase(PhaseCopy)
 }
 
 // Reader is an io.Reader over a source that retries and resumes.
@@ -221,6 +223,10 @@ func (r *Reader) Restart(failures *int, cause error) error {
 	}
 	return r.backoff(failures, cause)
 }
+
+// SetOffset moves the next read to off. Used to read parts of a file, as a
+// sampled compare does; a copy reads front to back and never needs it.
+func (r *Reader) SetOffset(off int64) { r.off = off }
 
 // Offset is how many bytes have been delivered.
 func (r *Reader) Offset() int64 { return r.off }
