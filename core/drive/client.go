@@ -382,6 +382,12 @@ func (c *Client) Find(ctx context.Context, folderID, name string) (*File, error)
 	return &files[0], nil
 }
 
+// FindAll returns every entry called name in a folder. Drive allows more
+// than one.
+func (c *Client) FindAll(ctx context.Context, folderID, name string) ([]File, error) {
+	return c.list(ctx, "name="+quote(name)+" and "+quote(folderID)+" in parents and trashed=false", "")
+}
+
 // VaultRoot is a vault found by FindVaultRoot.
 type VaultRoot struct {
 	RootID string `json:"rootId"`

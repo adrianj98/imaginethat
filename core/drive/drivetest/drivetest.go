@@ -143,6 +143,16 @@ func (s *Server) SetContent(id string, data []byte) {
 	e.modified = s.tick()
 }
 
+// SetModified sets a file's modifiedTime, which is otherwise a fixed clock
+// in January 2026.
+func (s *Server) SetModified(id string, t time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e, ok := s.files[id]; ok {
+		e.modified = t.UTC().Format(time.RFC3339Nano)
+	}
+}
+
 // Content returns a file's bytes, or nil.
 func (s *Server) Content(id string) []byte {
 	s.mu.Lock()

@@ -894,3 +894,11 @@ Building `docs/superpowers/plans/2026-11-13-copies-in-go-with-verification.md`, 
 - **Fault table:** new path `local out` (vault file to plain folder), sharing the source-side scenarios with `mount in`: read errors at three places, reads timing out for a while, and an outage past the retry window.
 - **Checked:** watched the tests fail to compile first; `go test -race ./transfer/` passes; `local out` under `-race` passes; `make core-test` and `make web-test` pass.
 - **Not checked:** a real SMB or NFS share (the no-hard-link fallback is untested).
+
+## 2026-11-15 — Copies in Go, task 4: plain Google Drive folders
+- **core/transfer/drive.go (new):** `DriveDest(client, rootID)` writes plain files under a Drive folder, and `DriveOpener(client, fileID)` reads one with ranged reads. A path's folders are found by name and created when missing. The file uploads under an `.imagethat-upload-*` name and is renamed at the end, so a half-done upload never shows under the real name. The name is checked again just before the rename, in case another copy took it. **Drive allows two files with one name:** a copy never makes a second one, and a name already taken twice is a conflict, left alone. Temp files untouched for a day are removed, once per folder.
+- **core/drive/client.go:** new `FindAll`. `Find` returns only the first match, which would hide duplicates.
+- **core/drive/drivetest:** new `SetModified`. The fake stamps every file with a fixed January 2026 clock, which made a fresh temp file look stale.
+- **Fault table:** new paths `plain drive up` (one request and resumable sizes, 30 s Drive deadline) and `plain drive down`, with the shared wire faults.
+- **Checked:** watched the tests fail to compile first; `go test -race ./transfer/` passes; the plain Drive scenarios twice under `-race` pass; `make core-test` and `make web-test` pass.
+- **Not checked:** a real Google Drive account.
