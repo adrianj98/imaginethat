@@ -25,6 +25,10 @@ type phaseOf struct{ v atomic.Int32 }
 // SetPhase records what the copy is doing now.
 func (p *Progress) SetPhase(ph Phase) { p.phase.v.Store(int32(ph)) }
 
+// CountRetry counts a retry that happened outside a Reader, such as a file
+// copied again after its check failed.
+func (p *Progress) CountRetry() { p.retries.Add(1) }
+
 // Phase reports what the copy is doing now.
 func (p *Progress) Phase() Phase { return Phase(p.phase.v.Load()) }
 

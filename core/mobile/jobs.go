@@ -2,8 +2,10 @@ package mobile
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/adrianm/imagethat/core/remote"
+	"github.com/adrianm/imagethat/core/transfer"
 	"github.com/adrianm/imagethat/core/xfer"
 )
 
@@ -17,6 +19,7 @@ type Job struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	progress xfer.Progress
+	skipped  atomic.Bool
 }
 
 // NewJob returns a job ready to pass to a copy or cache call.
@@ -38,25 +41,41 @@ func (j *Job) Total() int64 { _, t, _ := j.progress.Snapshot(); return t }
 // Retries counts transient failures recovered from so far.
 func (j *Job) Retries() int64 { _, _, r := j.progress.Snapshot(); return r }
 
+// Phase is what the job's current copy is doing: 0 copying, 1 checking the
+// copy against its source.
+func (j *Job) Phase() int { return int(j.progress.Phase()) }
+
+// Skipped reports whether the last copy found an identical file already in
+// place and left it.
+func (j *Job) Skipped() bool { return j.skipped.Load() }
+
 func (j *Job) options() xfer.Options {
 	j.progress.Reset()
 	return xfer.Options{Progress: &j.progress}
 }
 
 // CopyFrom copies srcPath in vault src into this vault at destPath. src may be
-// a remote or Drive vault: reads that fail are retried and resumed, and the
-// file appears at destPath only when it arrived whole. Blocks until done.
+// a remote or Drive vault: reads that fail are retried and resumed, the file
+// appears at destPath only when it arrived whole, and the copy is checked
+// against the source before it counts. An identical file already at
+// destPath is left alone and the job reports Skipped; a different one is a
+// "conflict" error. Blocks until done.
 func (v *Vault) CopyFrom(job *Job, destPath string, src *Vault, srcPath string) error {
-	_, err := v.s.CopyIn(job.ctx, destPath, src.s.Opener(srcPath), job.options())
-	v.invalidateThumb(destPath)
-	return wrapErr(err)
+	return v.copy(job, destPath, src.s.Opener(srcPath))
 }
 
 // CopyFile copies a plaintext file from the device's filesystem into this
 // vault at destPath, like CopyFrom.
 func (v *Vault) CopyFile(job *Job, destPath, filePath string) error {
-	_, err := v.s.CopyIn(job.ctx, destPath, xfer.OpenFile(filePath), job.options())
-	v.invalidateThumb(destPath)
+	return v.copy(job, destPath, xfer.OpenFile(filePath))
+}
+
+func (v *Vault) copy(job *Job, destPath string, src xfer.Opener) error {
+	res, err := transfer.Copy(job.ctx, transfer.VaultDest(v.s), destPath, src, job.options())
+	job.skipped.Store(res.Skipped)
+	if !res.Skipped {
+		v.invalidateThumb(destPath)
+	}
 	return wrapErr(err)
 }
 

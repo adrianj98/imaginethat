@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/adrianm/imagethat/core/remote"
+	"github.com/adrianm/imagethat/core/transfer"
 	"github.com/adrianm/imagethat/core/xfer"
 )
 
@@ -92,11 +93,23 @@ func (j *job) options() xfer.Options {
 }
 
 func copyCode(err error) C.int {
-	if errors.Is(err, context.Canceled) {
+	switch {
+	case errors.Is(err, context.Canceled):
 		return rcCancelled
+	case errors.Is(err, transfer.ErrMismatch):
+		return rcMismatch
+	case errors.Is(err, transfer.ErrConflict):
+		return rcConflict
 	}
 	return writeCode(err)
 }
+
+const (
+	// rcMismatch: the copy read back differently from its source, twice.
+	rcMismatch = -11
+	// rcConflict: a different file is already at the destination.
+	rcConflict = -12
+)
 
 // GocryptfsCopyFileIn copies a plaintext file from the local filesystem into
 // a vault at destPath. Blocks until done.
@@ -108,7 +121,9 @@ func GocryptfsCopyFileIn(jobID C.int, destSession C.int, destPath *C.char, srcFi
 		return rcNoConfig
 	}
 	p := C.GoString(destPath)
-	_, err := sess.s.CopyIn(j.ctx, p, xfer.OpenFile(C.GoString(srcFilePath)), j.options())
+	// An identical file already there counts as done: these calls predate
+	// skips, and the app makes its own skip decision before calling them.
+	_, err := transfer.Copy(j.ctx, transfer.VaultDest(sess.s), p, xfer.OpenFile(C.GoString(srcFilePath)), j.options())
 	sess.dropFile(p)
 	sess.invalidateThumb(p)
 	return copyCode(err)
@@ -124,7 +139,7 @@ func GocryptfsCopyVaultIn(jobID C.int, destSession C.int, destPath *C.char, srcS
 		return rcNoConfig
 	}
 	p := C.GoString(destPath)
-	_, err := dst.s.CopyIn(j.ctx, p, src.s.Opener(C.GoString(srcPath)), j.options())
+	_, err := transfer.Copy(j.ctx, transfer.VaultDest(dst.s), p, src.s.Opener(C.GoString(srcPath)), j.options())
 	dst.dropFile(p)
 	dst.invalidateThumb(p)
 	return copyCode(err)

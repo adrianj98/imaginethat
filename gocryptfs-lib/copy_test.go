@@ -32,8 +32,17 @@ func TestCopyFileInAndVaultIn(t *testing.T) {
 	}
 	assertNoPlaintext(t, dirA, want[:4096])
 
-	if rc := tCopyFileIn(j, a, "imported.jpg", src); rc != rcExists {
-		t.Fatalf("copy onto an existing file = %d, want %d", rc, rcExists)
+	// The same file again is left alone and counts as done; a different one
+	// under the same name is a conflict.
+	if rc := tCopyFileIn(j, a, "imported.jpg", src); rc != 0 {
+		t.Fatalf("copy of an identical file = %d, want 0 (skipped)", rc)
+	}
+	other := filepath.Join(t.TempDir(), "other.jpg")
+	if err := os.WriteFile(other, pattern(6, 200_000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rc := tCopyFileIn(j, a, "imported.jpg", other); rc != rcConflict {
+		t.Fatalf("copy of a different file onto an existing one = %d, want %d", rc, rcConflict)
 	}
 	if rc := tCopyFileIn(j, a, "missing.jpg", src+".nope"); rc == 0 {
 		t.Fatal("copy of a missing file succeeded")

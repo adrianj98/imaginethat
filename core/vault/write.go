@@ -51,12 +51,12 @@ func (s *Session) sweepStaleTemps(fs WriteVFS, dir string) {
 //
 // Returns the number of plaintext bytes written.
 func (s *Session) Create(plainPath string, r io.Reader) (int64, error) {
-	return s.create(context.Background(), plainPath, r)
+	return s.CreateContext(context.Background(), plainPath, r)
 }
 
-// create is Create with a context for the storage's writes, on backends
-// that can stop them (ContextTempCreator).
-func (s *Session) create(ctx context.Context, plainPath string, r io.Reader) (int64, error) {
+// CreateContext is Create with a context for the storage's writes, on
+// backends that can stop them (ContextTempCreator).
+func (s *Session) CreateContext(ctx context.Context, plainPath string, r io.Reader) (int64, error) {
 	if err := s.checkOpen(); err != nil {
 		return 0, err
 	}

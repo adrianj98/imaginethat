@@ -12,6 +12,7 @@ import (
 	"github.com/adrianm/imagethat/core/drive"
 	"github.com/adrianm/imagethat/core/drive/drivetest"
 	"github.com/adrianm/imagethat/core/faulttest"
+	"github.com/adrianm/imagethat/core/transfer"
 	"github.com/adrianm/imagethat/core/vault"
 	"github.com/adrianm/imagethat/core/xfer"
 )
@@ -124,7 +125,7 @@ func driveUpRig(t *testing.T, size int) (*rig, *driveSide) {
 	}
 	r := &rig{want: want, opts: faultOpts(), proxy: ds.proxy, heal: ds.proxy.Heal}
 	r.copy = func(ctx context.Context) error {
-		_, err := ds.session.CopyIn(ctx, destPath, xfer.OpenFile(src), r.opts)
+		_, err := transfer.Copy(ctx, transfer.VaultDest(ds.session), destPath, xfer.OpenFile(src), r.opts)
 		return err
 	}
 	r.got, r.entries = ds.readers(t)
@@ -149,7 +150,7 @@ func putOnDrive(t *testing.T, ds *driveSide, want []byte) {
 	if err := s.Mkdir(filepath.Dir(destPath)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CopyIn(context.Background(), destPath, xfer.OpenFile(writeSource(t, want)), xfer.Options{}); err != nil {
+	if _, err := transfer.Copy(context.Background(), transfer.VaultDest(s), destPath, xfer.OpenFile(writeSource(t, want)), xfer.Options{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -170,7 +171,7 @@ var driveDown = copyPath{name: "drive down", setup: func(t *testing.T, size int)
 	}
 	r := &rig{want: want, opts: faultOpts(), proxy: ds.proxy, heal: ds.proxy.Heal}
 	r.copy = func(ctx context.Context) error {
-		_, err := local.CopyIn(ctx, destPath, ds.session.Opener(destPath), r.opts)
+		_, err := transfer.Copy(ctx, transfer.VaultDest(local), destPath, ds.session.Opener(destPath), r.opts)
 		return err
 	}
 	r.got, r.entries = localReaders(t, dir)
@@ -197,7 +198,7 @@ func across(onSource bool) copyPath {
 			if err := s.Mkdir(filepath.Dir(destPath)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.CopyIn(context.Background(), destPath, xfer.OpenFile(src), xfer.Options{}); err != nil {
+			if _, err := transfer.Copy(context.Background(), transfer.VaultDest(s), destPath, xfer.OpenFile(src), xfer.Options{}); err != nil {
 				t.Fatal(err)
 			}
 		}, nil, 0)
@@ -214,7 +215,7 @@ func across(onSource bool) copyPath {
 			ds.proxy.Heal()
 		}}
 		r.copy = func(ctx context.Context) error {
-			_, err := ds.session.CopyIn(ctx, destPath, ss.session.Opener(destPath), r.opts)
+			_, err := transfer.Copy(ctx, transfer.VaultDest(ds.session), destPath, ss.session.Opener(destPath), r.opts)
 			return err
 		}
 		r.got, r.entries = ds.readers(t)

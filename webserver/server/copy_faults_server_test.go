@@ -19,6 +19,7 @@ import (
 
 	"github.com/adrianm/imagethat/core/faulttest"
 	"github.com/adrianm/imagethat/core/remote"
+	"github.com/adrianm/imagethat/core/transfer"
 	"github.com/adrianm/imagethat/core/vault"
 	"github.com/adrianm/imagethat/core/xfer"
 )
@@ -163,7 +164,7 @@ func serverUpRig(t *testing.T, size int, transport http.RoundTripper, timeout ti
 	}
 	r := &rig{want: want, opts: faultOpts(), proxy: ss.proxy, heal: ss.proxy.Heal}
 	r.copy = func(ctx context.Context) error {
-		_, err := ss.session.CopyIn(ctx, destPath, xfer.OpenFile(src), r.opts)
+		_, err := transfer.Copy(ctx, transfer.VaultDest(ss.session), destPath, xfer.OpenFile(src), r.opts)
 		return err
 	}
 	r.got, r.entries = localReaders(t, ss.vaultDir())
@@ -191,7 +192,7 @@ var serverDown = copyPath{name: "server down", setup: func(t *testing.T, size in
 		if err := s.Mkdir(filepath.Dir(destPath)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.CopyIn(context.Background(), destPath, xfer.OpenFile(src), xfer.Options{}); err != nil {
+		if _, err := transfer.Copy(context.Background(), transfer.VaultDest(s), destPath, xfer.OpenFile(src), xfer.Options{}); err != nil {
 			t.Fatal(err)
 		}
 	}, nil, 0)
@@ -207,7 +208,7 @@ var serverDown = copyPath{name: "server down", setup: func(t *testing.T, size in
 	}
 	r := &rig{want: want, opts: faultOpts(), proxy: ss.proxy, heal: ss.proxy.Heal}
 	r.copy = func(ctx context.Context) error {
-		_, err := local.CopyIn(ctx, destPath, ss.session.Opener(destPath), r.opts)
+		_, err := transfer.Copy(ctx, transfer.VaultDest(local), destPath, ss.session.Opener(destPath), r.opts)
 		return err
 	}
 	r.got, r.entries = localReaders(t, dir)

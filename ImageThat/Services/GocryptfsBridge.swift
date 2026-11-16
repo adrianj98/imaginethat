@@ -263,6 +263,8 @@ public final class GocryptfsBridge: @unchecked Sendable {
         case -3: return "invalid path"
         case -4: return "already exists"
         case -5: return "storage error"
+        case -11: return "the copy didn't match the original, even after copying it again"
+        case -12: return "a different file with that name is already there"
         default: return "error code \(rc)"
         }
     }

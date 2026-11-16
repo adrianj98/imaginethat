@@ -9,13 +9,14 @@ import (
 	"testing"
 
 	"github.com/adrianm/imagethat/core/faulttest"
+	"github.com/adrianm/imagethat/core/transfer"
 	"github.com/adrianm/imagethat/core/vault"
 	"github.com/adrianm/imagethat/core/xfer"
 )
 
-// Scenarios that today's copies fail, waiting on later pieces of the copy
-// fault-tolerance work. They are skipped; IMAGETHAT_RUN_LATER=1 runs them,
-// and the piece that fixes one removes its skip.
+// Scenarios added before the work that fixes them. One still waits (on
+// piece 3, resumable uploads) and is skipped; IMAGETHAT_RUN_LATER=1 runs it.
+// The two content scenarios became real with piece 2 (verification).
 
 func later(piece string) string {
 	if os.Getenv("IMAGETHAT_RUN_LATER") == "1" {
@@ -28,9 +29,6 @@ func later(piece string) string {
 // NAS returning garbage), must not end in a "successful" copy of the wrong
 // bytes. Checking the bytes after the copy would catch it.
 func TestCopyFaultsLaterSilentCorruption(t *testing.T) {
-	if why := later("piece 2: content verification"); why != "" {
-		t.Skip(why)
-	}
 	want := payload(faultSize)
 	src := writeSource(t, want)
 	dir := newLocalVault(t)
@@ -50,7 +48,7 @@ func TestCopyFaultsLaterSilentCorruption(t *testing.T) {
 		}
 		return flipSource{f, corrupt}, nil
 	}
-	_, err = s.CopyIn(context.Background(), destPath, open, faultOpts())
+	_, err = transfer.Copy(context.Background(), transfer.VaultDest(s), destPath, open, faultOpts())
 	if !corrupt.done {
 		t.Fatal("the corrupt read never happened")
 	}
@@ -84,9 +82,6 @@ func (s flipSource) ReadAt(p []byte, off int64) (int, error) {
 // copy as done, taking it for its own commit whose reply was lost. A file of
 // the same size that came from somewhere else must not pass for it.
 func TestCopyFaultsLaterSameSizeImpostor(t *testing.T) {
-	if why := later("piece 2: content verification"); why != "" {
-		t.Skip(why)
-	}
 	want := payload(faultSize)
 	src := writeSource(t, want)
 	dir := newLocalVault(t)
@@ -113,7 +108,7 @@ func TestCopyFaultsLaterSameSizeImpostor(t *testing.T) {
 	}
 	defer s.Close()
 
-	_, err = s.CopyIn(context.Background(), destPath, xfer.OpenFile(src), faultOpts())
+	_, err = transfer.Copy(context.Background(), transfer.VaultDest(s), destPath, xfer.OpenFile(src), faultOpts())
 	if !store.planted {
 		t.Fatal("the other file was never planted")
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/adrianm/imagethat/core/faulttest"
+	"github.com/adrianm/imagethat/core/transfer"
 	"github.com/adrianm/imagethat/core/vault"
 	"github.com/adrianm/imagethat/core/xfer"
 )
@@ -122,7 +123,7 @@ func TestServerDecryptDownloadResumes(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer s.Close()
-		if _, err := s.CopyIn(context.Background(), "big.bin", xfer.OpenFile(writeSource(t, want)), xfer.Options{}); err != nil {
+		if _, err := transfer.Copy(context.Background(), transfer.VaultDest(s), "big.bin", xfer.OpenFile(writeSource(t, want)), xfer.Options{}); err != nil {
 			t.Fatal(err)
 		}
 	})

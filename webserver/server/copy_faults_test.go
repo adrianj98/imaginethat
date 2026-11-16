@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/adrianm/imagethat/core/faulttest"
+	"github.com/adrianm/imagethat/core/transfer"
 	"github.com/adrianm/imagethat/core/vault"
 	"github.com/adrianm/imagethat/core/xfer"
 )
@@ -343,7 +344,7 @@ var localIn = copyPath{name: "local in", setup: func(t *testing.T, size int) *ri
 	}
 	r := &rig{want: want, opts: faultOpts(), fs: ffs, heal: ffs.Clear}
 	r.copy = func(ctx context.Context) error {
-		_, err := s.CopyIn(ctx, destPath, xfer.OpenFile(src), r.opts)
+		_, err := transfer.Copy(ctx, transfer.VaultDest(s), destPath, xfer.OpenFile(src), r.opts)
 		return err
 	}
 	r.got, r.entries = localReaders(t, dir)
@@ -367,7 +368,7 @@ var mountIn = copyPath{name: "mount in", setup: func(t *testing.T, size int) *ri
 	open, flaky := faulttest.FlakyOpener(xfer.OpenFile(src), faulttest.ReadFault{})
 	r := &rig{want: want, opts: faultOpts(), flaky: flaky, heal: flaky.Clear}
 	r.copy = func(ctx context.Context) error {
-		_, err := s.CopyIn(ctx, destPath, open, r.opts)
+		_, err := transfer.Copy(ctx, transfer.VaultDest(s), destPath, open, r.opts)
 		return err
 	}
 	r.got, r.entries = localReaders(t, dir)
@@ -501,7 +502,7 @@ func TestCopyFaultsSourceShrinks(t *testing.T) {
 
 	r := &rig{want: want, opts: faultOpts(), flaky: flaky}
 	r.copy = func(ctx context.Context) error {
-		_, err := s.CopyIn(ctx, destPath, open, r.opts)
+		_, err := transfer.Copy(ctx, transfer.VaultDest(s), destPath, open, r.opts)
 		return err
 	}
 	r.got, r.entries = localReaders(t, dir)

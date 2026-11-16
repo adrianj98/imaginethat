@@ -11,6 +11,7 @@ import (
 
 	"github.com/adrianm/imagethat/core/drive"
 	"github.com/adrianm/imagethat/core/remote"
+	"github.com/adrianm/imagethat/core/transfer"
 	"github.com/adrianm/imagethat/core/vault"
 )
 
@@ -30,6 +31,10 @@ const (
 	Cancelled           = "cancelled"
 	NotConnected        = "not_connected"
 	Auth                = "auth"
+	// Conflict: a different file is already where a copy was going.
+	Conflict = "conflict"
+	// Mismatch: a copy read back differently from its source, twice.
+	Mismatch = "mismatch"
 )
 
 // Code returns err's code, or "" for an error without one.
@@ -37,6 +42,10 @@ func Code(err error) string {
 	switch {
 	case err == nil:
 		return ""
+	case errors.Is(err, transfer.ErrConflict):
+		return Conflict
+	case errors.Is(err, transfer.ErrMismatch):
+		return Mismatch
 	case errors.Is(err, remote.ErrWrongAccessPassword):
 		return WrongAccessPassword
 	case errors.Is(err, vault.ErrWrongPassword), errors.Is(err, remote.ErrWrongPassword):
