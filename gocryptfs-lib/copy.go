@@ -109,6 +109,8 @@ const (
 	rcMismatch = -11
 	// rcConflict: a different file is already at the destination.
 	rcConflict = -12
+	// rcSourceChanged: the source changed while it was being copied.
+	rcSourceChanged = -13
 )
 
 // GocryptfsOpenRemoteCached is GocryptfsOpenRemote with its reads kept in the

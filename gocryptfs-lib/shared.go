@@ -488,7 +488,10 @@ func GocryptfsServerNew(baseURL, pinnedSHA256 *C.char) C.int {
 }
 
 //export GocryptfsServerFree
-func GocryptfsServerFree(h C.int) { servers.remove(h) }
+func GocryptfsServerFree(h C.int) {
+	lockServerVaults(h)
+	servers.remove(h)
+}
 
 func serverHandle(h C.int) (*remote.Client, context.Context, bool) {
 	c, ok := servers.get(h)

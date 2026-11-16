@@ -119,7 +119,8 @@ extern void GocryptfsJobFree(int jobID);
 // gocryptfs-lib/copyspec.go), and check the copy against its source.
 // Returns 0 copied, 1 skipped (an identical file was already there), or a
 // negative code: -11 the copy didn't match, -12 a different file is there,
-// -7 cancelled, -8 a server vault not unlocked, -3 a bad spec.
+// -13 the source changed during the copy, -7 cancelled, -8 a server vault
+// not unlocked, -9 sign-in needed, -10 permission denied, -3 a bad spec.
 extern int GocryptfsCopy(int jobID, char* srcSpec, char* dstSpec);
 // What the job's copy is doing: 0 copying, 1 checking the copy, -1 no such job.
 extern int GocryptfsJobPhase(int jobID);
@@ -208,5 +209,8 @@ extern int GocryptfsServerOpenVault(int server, char* vaultID, char* password, c
 // Unlock a vault on a server-decrypt server for GocryptfsCopy. The password
 // goes to the server and stays in memory to unlock again. 0 or a code.
 extern int GocryptfsServerUnlock(int server, char* vaultID, char* password);
+// Lock a vault unlocked with GocryptfsServerUnlock, on the server and here,
+// and forget its password. Always 0.
+extern int GocryptfsServerLock(int server, char* vaultID);
 
 #endif

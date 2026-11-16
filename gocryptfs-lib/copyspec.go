@@ -147,6 +147,8 @@ func copyRC(err error) C.int {
 		return rcMismatch
 	case errors.Is(err, transfer.ErrConflict):
 		return rcConflict
+	case errors.Is(err, xfer.ErrSourceChanged):
+		return rcSourceChanged
 	}
 	switch errcode.Code(err) {
 	case errcode.Locked:
@@ -213,4 +215,38 @@ func GocryptfsServerUnlock(h C.int, vaultID, password *C.char) C.int {
 	plainVaults[plainKey{h, id}] = v
 	plainVaultsMu.Unlock()
 	return rcOK
+}
+
+// GocryptfsServerLock locks a server-decrypt vault unlocked with
+// GocryptfsServerUnlock, on the server and here, and forgets its password.
+// Returns 0, also when it was not unlocked.
+//
+//export GocryptfsServerLock
+func GocryptfsServerLock(h C.int, vaultID *C.char) C.int {
+	key := plainKey{h, C.GoString(vaultID)}
+	plainVaultsMu.Lock()
+	v := plainVaults[key]
+	delete(plainVaults, key)
+	plainVaultsMu.Unlock()
+	if v != nil {
+		_ = v.Lock(context.Background())
+	}
+	return rcOK
+}
+
+// lockServerVaults locks every vault unlocked on server handle h, for when
+// the handle is freed.
+func lockServerVaults(h C.int) {
+	plainVaultsMu.Lock()
+	var mine []*remote.PlainVault
+	for k, v := range plainVaults {
+		if k.server == h {
+			mine = append(mine, v)
+			delete(plainVaults, k)
+		}
+	}
+	plainVaultsMu.Unlock()
+	for _, v := range mine {
+		_ = v.Lock(context.Background())
+	}
 }

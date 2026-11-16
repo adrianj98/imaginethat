@@ -4,10 +4,16 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/adrianm/imagethat/core/remote"
+	"github.com/adrianm/imagethat/core/transfer"
+	"github.com/adrianm/imagethat/core/xfer"
 )
 
 func spec(t *testing.T, m map[string]any) string {
@@ -94,5 +100,22 @@ func TestCopyBadSpecs(t *testing.T) {
 	}
 	if rc := tJobPhase(j); rc != 0 {
 		t.Errorf("phase of an idle job = %d, want 0", rc)
+	}
+}
+
+func TestCopyCodes(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want int
+	}{
+		{fmt.Errorf("verify: %w", xfer.ErrSourceChanged), rcSourceChanged},
+		{fmt.Errorf("x: %w", transfer.ErrMismatch), rcMismatch},
+		{fmt.Errorf("x: %w", transfer.ErrConflict), rcConflict},
+		{context.Canceled, rcCancelled},
+		{remote.ErrLocked, rcLocked},
+	} {
+		if got := tCopyRC(c.err); got != c.want {
+			t.Errorf("copyRC(%v) = %d, want %d", c.err, got, c.want)
+		}
 	}
 }

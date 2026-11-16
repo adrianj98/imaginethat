@@ -301,3 +301,5 @@ func tCopy(j int, src, dst string) int {
 }
 
 func tJobPhase(j int) int { return int(GocryptfsJobPhase(C.int(j))) }
+
+func tCopyRC(err error) int { return int(copyRC(err)) }

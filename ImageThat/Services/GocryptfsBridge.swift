@@ -263,7 +263,11 @@ public final class GocryptfsBridge: @unchecked Sendable {
         case -3: return "invalid path"
         case -4: return "already exists"
         case -5: return "storage error"
+        case -8: return "the vault is locked; unlock it and try again"
+        case -9: return "the account needs signing in again"
+        case -10: return "permission denied"
         case -11: return "the copy didn't match the original, even after copying it again"
+        case -13: return "the original changed while it was being copied; try again when it's finished"
         case -12: return "a different file with that name is already there"
         default: return "error code \(rc)"
         }

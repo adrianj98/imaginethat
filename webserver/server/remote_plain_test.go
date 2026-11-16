@@ -136,3 +136,23 @@ func TestPlainVaultFailedSourceLeavesNothing(t *testing.T) {
 type errReader struct{ err error }
 
 func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
+// Locking forgets the password: the vault is locked on the server and stays
+// locked, rather than being unlocked again by the next request.
+func TestPlainVaultLockStaysLocked(t *testing.T) {
+	_, _, id, rc := plainSetup(t)
+	ctx := context.Background()
+	v, err := rc.UnlockVault(ctx, id, fixturePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Lock(ctx); err != nil {
+		t.Fatalf("Lock: %v", err)
+	}
+	if _, err := v.FileSize(ctx, "anything.bin"); !errors.Is(err, remote.ErrLocked) {
+		t.Errorf("a request after Lock: %v, want ErrLocked", err)
+	}
+	if _, err := v.Upload(ctx, "", "after-lock.bin", strings.NewReader("x")); !errors.Is(err, remote.ErrLocked) {
+		t.Errorf("an upload after Lock: %v, want ErrLocked", err)
+	}
+}

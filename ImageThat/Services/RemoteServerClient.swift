@@ -262,12 +262,18 @@ public final class RemoteServerClient: @unchecked Sendable {
             bridges[vaultID] = nil
         }
         if isClientDecrypt { return }
+        // The engine's connection, which copies use, has its own session.
+        _ = try? await engine { h in vaultID.withCString { GocryptfsServerLock(h, UnsafeMutablePointer(mutating: $0)) } }
         _ = try await send(request("api/vaults/\(vaultID)/lock", method: "POST"))
     }
 
     /// Ends this client's server session, locking every vault it opened.
     public func logout() async throws {
         let clientDecrypt = isClientDecrypt
+        let unlocked = lock.withLock { Array(passwords.keys) }
+        for vaultID in unlocked {
+            _ = try? await engine { h in vaultID.withCString { GocryptfsServerLock(h, UnsafeMutablePointer(mutating: $0)) } }
+        }
         lock.withLock {
             passwords.removeAll()
             bridges.removeAll()

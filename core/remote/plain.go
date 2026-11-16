@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"sync"
 
 	"github.com/adrianm/imagethat/core/vault"
 	"github.com/adrianm/imagethat/core/xfer"
@@ -22,9 +23,11 @@ import (
 // password stays in memory, to unlock again when the server locks an idle
 // session.
 type PlainVault struct {
-	c        *Client
-	id       string
-	password string
+	c  *Client
+	id string
+
+	mu       sync.Mutex
+	password string // "" once locked
 }
 
 // UnlockVault unlocks a vault on a server-decrypt server.
@@ -41,7 +44,13 @@ func (v *PlainVault) endpoint(op string, query url.Values) string {
 }
 
 func (v *PlainVault) unlock(ctx context.Context) error {
-	body, _ := json.Marshal(map[string]string{"password": v.password})
+	v.mu.Lock()
+	password := v.password
+	v.mu.Unlock()
+	if password == "" {
+		return ErrLocked
+	}
+	body, _ := json.Marshal(map[string]string{"password": password})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, v.endpoint("unlock", nil), bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -80,7 +89,9 @@ func (v *PlainVault) do(ctx context.Context, build func() (*http.Request, error)
 			return resp, nil
 		}
 		resp.Body.Close()
-		if err := v.unlock(ctx); err != nil {
+		if err := v.unlock(ctx); errors.Is(err, ErrLocked) {
+			return nil, ErrLocked
+		} else if err != nil {
 			return nil, fmt.Errorf("%w: unlock again failed: %v", ErrLocked, err)
 		}
 	}
@@ -104,6 +115,27 @@ func (v *PlainVault) list(ctx context.Context, dir string) ([]vault.Entry, error
 		return nil, fmt.Errorf("remote: list %s: %w", dir, err)
 	}
 	return body.Entries, nil
+}
+
+// Lock locks the vault on the server and forgets the password, so no later
+// request unlocks it again: each then fails with ErrLocked.
+func (v *PlainVault) Lock(ctx context.Context) error {
+	v.mu.Lock()
+	v.password = ""
+	v.mu.Unlock()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, v.endpoint("lock", nil), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := v.c.hc.Do(req)
+	if err != nil {
+		return wrapTransport(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusUnauthorized {
+		return status(resp, "lock", v.id)
+	}
+	return nil
 }
 
 // FileSize is the size of the file at p, or fs.ErrNotExist.
