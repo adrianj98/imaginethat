@@ -269,6 +269,7 @@ public final class GocryptfsBridge: @unchecked Sendable {
         case -11: return "the copy didn't match the original, even after copying it again"
         case -13: return "the original changed while it was being copied; try again when it's finished"
         case -12: return "a different file with that name is already there"
+        case -14: return "this server doesn't accept changes; update imagethat-web on it to v0.6.0 or later"
         default: return "error code \(rc)"
         }
     }

@@ -318,6 +318,30 @@ enum RemoteServerTest {
             try await client.move(vaultID: vault.id, from: "Uploaded/note.txt", to: "Uploaded/renamed.txt")
             let names = try await client.list(vaultID: vault.id, path: "Uploaded").map(\.name)
             check("rename", names == ["renamed.txt"], "\(names)")
+
+            // Edit recipes beside a photo, encrypted here like any other write.
+            let photoData = makePNG(width: 64, height: 48, red: true)
+            try await client.upload(vaultID: vault.id, directory: "Uploaded", name: "photo.png", data: photoData)
+            let uploaded = try await RemoteVaultSource(client: client, vaultID: vault.id, vaultName: vault.name)
+                .source(at: "Uploaded") as! RemoteVaultSource
+            if let photo = try await uploaded.listMedia().first(where: { $0.name == "photo.png" }) {
+                var recipe = EditRecipe()
+                recipe.exposure = 0.5
+                do {
+                    try await uploaded.saveEditRecipe(recipe, for: photo)
+                    recipe.look = "builtin:mono"
+                    try await uploaded.saveEditRecipe(recipe, for: photo)
+                    let read = try await uploaded.loadEditRecipe(for: photo)
+                    check("client-decrypt: a saved recipe is replaced and reads back", read == recipe, "got \(String(describing: read))")
+                    try await uploaded.saveEditRecipe(nil, for: photo)
+                    check("client-decrypt: saving no recipe removes it", try await uploaded.loadEditRecipe(for: photo) == nil, "")
+                } catch {
+                    check("client-decrypt: save a recipe", false, "\(error)")
+                }
+            } else {
+                check("client-decrypt: lists the uploaded photo", false, "")
+            }
+
             try await client.delete(vaultID: vault.id, path: "Uploaded")
             let top = try await client.list(vaultID: vault.id, path: "").map(\.name)
             check("delete directory", !top.contains("Uploaded"), "\(top)")

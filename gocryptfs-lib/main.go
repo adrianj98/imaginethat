@@ -569,6 +569,8 @@ func writeCode(err error) C.int {
 	switch {
 	case err == nil:
 		return rcOK
+	case errors.Is(err, remote.ErrServerCantWrite):
+		return rcServerCantWrite
 	case errors.Is(err, vault.ErrReadOnlyBackend), errors.Is(err, vault.ErrClosed):
 		return rcNoConfig
 	case errors.Is(err, vault.ErrNotFound):

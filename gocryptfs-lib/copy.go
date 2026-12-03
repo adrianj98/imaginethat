@@ -111,6 +111,9 @@ const (
 	rcConflict = -12
 	// rcSourceChanged: the source changed while it was being copied.
 	rcSourceChanged = -13
+	// rcServerCantWrite: the server is too old to accept changes
+	// (imagethat-web before v0.6.0 in client-decrypt mode).
+	rcServerCantWrite = -14
 )
 
 // GocryptfsOpenRemoteCached is GocryptfsOpenRemote with its reads kept in the

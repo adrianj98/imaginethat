@@ -953,3 +953,9 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Checked:** `make build`; `make test-logic` 188/0. The first run had one failure, "remote video plays and seeks t=4.5", which passed on the rerun; it is a timing test that doesn't touch editing.
 - **Not checked:** the edit panel and viewer by hand in the running app.
 - **Not done yet:** thumbnails still show the original; HaldCLUT `.png` looks; colorization; Android; Go copies don't carry recipes.
+
+## 2026-12-03 — "storage error" when saving edits to a server vault
+- **Cause:** the server runs imagethat-web v0.4.0 in client-decrypt mode (`/api/info`). Writes from the Mac to such a server (`PUT …/raw/file`, commit `6c4b12d`) first shipped in v0.6.0. On v0.4.0 the path exists only for GET, so Go's mux answers the write with 405, which the engine reported as a generic "storage error". Every write to that server fails the same way, Replace and Save Copy included; the edit recipe isn't the cause. The same save against a current client-decrypt server works (new `RemoteServerTest` checks).
+- **Fix, so it reads the same on every source:** a 405 on a raw write is now `remote.ErrServerCantWrite`, a kind of `vault.ErrReadOnlyBackend`, with new return code -14. The Mac says "this server doesn't accept changes; update imagethat-web on it to v0.6.0 or later". Android shows the Go error text, which says the same.
+- **Real fix:** update the server to v0.6.0 or later; that release already has the binaries.
+- **Tests:** `TestStatusServerCantWrite` (failed first); client-decrypt recipe save/replace/remove in `RemoteServerTest`. **Checked:** `make core-test`, `make golib-test` (76/0), `make web-test`, `make build`, `make test-logic` 190/0 (before the Go change).

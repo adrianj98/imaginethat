@@ -78,7 +78,7 @@ extern int GocryptfsWriteFile(int sessionID, char* relativePath, void* data, int
 // appears only then) or WriterAbort discards it leaving nothing behind. Both
 // end the writer; its id must not be used again. Return codes: 0 ok, -1 invalid
 // session/writer or read-only vault, -2 not found, -3 invalid path, -4 already
-// exists, -5 backend error.
+// exists, -5 backend error, -14 the server is too old to accept changes.
 extern int GocryptfsCreateFile(int sessionID, char* relativePath);
 extern int GocryptfsWriterWrite(int writerID, void* data, int dataLen);
 extern int GocryptfsWriterClose(int writerID);
@@ -120,7 +120,8 @@ extern void GocryptfsJobFree(int jobID);
 // Returns 0 copied, 1 skipped (an identical file was already there), or a
 // negative code: -11 the copy didn't match, -12 a different file is there,
 // -13 the source changed during the copy, -7 cancelled, -8 a server vault
-// not unlocked, -9 sign-in needed, -10 permission denied, -3 a bad spec.
+// not unlocked, -9 sign-in needed, -10 permission denied, -14 the server
+// is too old to accept changes, -3 a bad spec.
 extern int GocryptfsCopy(int jobID, char* srcSpec, char* dstSpec);
 // What the job's copy is doing: 0 copying, 1 checking the copy, -1 no such job.
 extern int GocryptfsJobPhase(int jobID);

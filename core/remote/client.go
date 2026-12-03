@@ -53,6 +53,10 @@ var (
 	ErrWrongAccessPassword = errors.New("remote: wrong server access password")
 	// ErrNotClientDecrypt means Login was tried on a server-decrypt server.
 	ErrNotClientDecrypt = errors.New("remote: the server is not in client-decrypt mode")
+	// ErrServerCantWrite: the server has no endpoint for this write, so it
+	// predates client-decrypt writes (imagethat-web v0.6.0). It counts as a
+	// read-only backend.
+	ErrServerCantWrite = fmt.Errorf("%w: the server doesn't accept changes; update imagethat-web to v0.6.0 or later", vault.ErrReadOnlyBackend)
 )
 
 // Server modes, as reported by Info.
@@ -307,6 +311,8 @@ func status(resp *http.Response, op, path string) error {
 		return &fs.PathError{Op: op, Path: path, Err: fs.ErrExist}
 	case http.StatusForbidden:
 		return &fs.PathError{Op: op, Path: path, Err: fs.ErrPermission}
+	case http.StatusMethodNotAllowed:
+		return &fs.PathError{Op: op, Path: path, Err: ErrServerCantWrite}
 	case http.StatusRequestTimeout, http.StatusTooManyRequests:
 		return fmt.Errorf("remote: %s %s: HTTP %d", op, path, resp.StatusCode)
 	default:
