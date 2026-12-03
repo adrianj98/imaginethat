@@ -7,6 +7,11 @@ public struct DetailView: View {
     @ObservedObject private var shortcuts = ShortcutManager.shared
     @State private var currentImage: NSImage?
     @State private var sourceCGImage: CGImage?
+    /// The photo as stored, before its saved edits; editing starts from this.
+    @State private var originalImage: NSImage?
+    @State private var originalCG: CGImage?
+    /// The edits saved beside the photo, shown on top of the original.
+    @State private var savedRecipe: EditRecipe?
     @State private var isLoadingMedia = false
     @GestureState private var dragOffset: CGFloat = 0
     @State private var zoom = ViewerZoom()
@@ -116,7 +121,8 @@ public struct DetailView: View {
                 Group {
                     if isEditing {
                         EditPanelView(pipeline: pipeline, mode: editMode, aspect: $cropAspect,
-                                      fileName: item.name, isSourceWritable: appState.isSourceWritable)
+                                      fileName: item.name, isSourceWritable: appState.isSourceWritable,
+                                      keepsEdits: recipeStore != nil)
                     } else if showInfo {
                         ItemInfoCard(item: item, dark: true,
                                      image: item.mediaType == .image ? sourceCGImage : nil,
@@ -501,6 +507,7 @@ public struct DetailView: View {
                     zoom.reset()
                     editMode = .adjust
                     isEditing = true
+                    pipeline.begin(with: savedRecipe)
                 }
                 .disabled(appState.selectedItem?.mediaType != .image)
                 .opacity(appState.selectedItem?.mediaType == .image ? 1 : 0.4)
@@ -521,7 +528,7 @@ public struct DetailView: View {
                 Text(appState.selectedItem?.name ?? "")
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
-                if pipeline.isModified {
+                if pipeline.hasUnsavedChanges {
                     Text("Edited").font(.system(size: 12)).foregroundStyle(Glass.edited).padding(.leading, 6)
                 }
             }
@@ -553,9 +560,17 @@ public struct DetailView: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Save Copy") { save { await saveImageCopy() } }
                     .buttonStyle(PillButtonStyle(kind: appState.isSourceWritable ? .quiet : .prominent, dark: true))
+                    .help("Save the edited photo as a new file beside the original")
                 if appState.isSourceWritable {
                     Button("Replace") { save { await saveImageReplace() } }
+                        .buttonStyle(PillButtonStyle(kind: recipeStore == nil ? .prominent : .quiet, dark: true))
+                        .help("Write the edits into the original file; they can't be undone afterwards")
+                }
+                if recipeStore != nil {
+                    Button("Save") { save { await saveRecipe() } }
                         .buttonStyle(PillButtonStyle(kind: .prominent, dark: true))
+                        .disabled(!pipeline.hasUnsavedChanges)
+                        .help("Keep the original and save the edits beside it, to change or undo later")
                 }
             }
             .padding(.horizontal, 4)
@@ -665,44 +680,85 @@ public struct DetailView: View {
     }
 
     private func loadCurrentImage() {
+        savedRecipe = nil
         guard let item = appState.selectedItem, item.mediaType == .image else {
             currentImage = nil
             sourceCGImage = nil
+            originalImage = nil
+            originalCG = nil
             return
         }
 
         // Use preloaded image if available for instant display
         if let preloaded = appState.popPreloadedImage(for: item) {
-            setCurrentImage(preloaded)
+            setCurrentImage(preloaded, for: item)
             scheduleNextPreload()
             return
         }
 
         isLoadingMedia = true
         sourceCGImage = nil
+        originalCG = nil
         Task(priority: .userInitiated) {
             guard let source = appState.mediaSource else { return }
             do {
                 let image = try await source.loadImage(for: item)
-                setCurrentImage(image)
+                setCurrentImage(image, for: item)
             } catch {
                 self.currentImage = nil
                 self.sourceCGImage = nil
+                self.originalImage = nil
+                self.originalCG = nil
             }
             isLoadingMedia = false
             scheduleNextPreload()
         }
     }
 
-    private func setCurrentImage(_ image: NSImage) {
-        self.currentImage = image
-        if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            self.sourceCGImage = cgImage
-        } else if let tiffData = image.tiffRepresentation,
-                  let bitmap = NSBitmapImageRep(data: tiffData),
-                  let cgImage = bitmap.cgImage {
-            self.sourceCGImage = cgImage
+    private func setCurrentImage(_ image: NSImage, for item: MediaItem) {
+        var cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        if cg == nil, let tiffData = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiffData) {
+            cg = bitmap.cgImage
         }
+        originalImage = image
+        originalCG = cg
+        currentImage = image
+        sourceCGImage = cg
+        loadSavedRecipe(for: item)
+    }
+
+    /// The source that keeps edit recipes, when the photo can have them.
+    private var recipeStore: EditRecipeStore? {
+        guard appState.isSourceWritable else { return nil }
+        return appState.mediaSource as? EditRecipeStore
+    }
+
+    /// Shows the photo with the edits saved beside it, if it has any.
+    private func loadSavedRecipe(for item: MediaItem) {
+        guard let store = appState.mediaSource as? EditRecipeStore else { return }
+        Task {
+            guard let recipe = try? await store.loadEditRecipe(for: item), !recipe.isIdentity,
+                  appState.selectedItem?.url == item.url, !isEditing else { return }
+            savedRecipe = recipe
+            await showEdits(recipe)
+        }
+    }
+
+    /// Puts the original with `recipe` on screen (the original alone for nil).
+    /// What's on screen is also what Copy and Select copy.
+    private func showEdits(_ recipe: EditRecipe?) async {
+        guard let original = originalCG, let originalImage else { return }
+        guard let recipe, !recipe.isIdentity else {
+            currentImage = originalImage
+            sourceCGImage = original
+            return
+        }
+        let rendered = await Task.detached(priority: .userInitiated) {
+            ImageEditingPipeline.render(recipe, source: original)
+        }.value
+        guard let rendered, originalCG === original else { return }
+        sourceCGImage = rendered
+        currentImage = NSImage(cgImage: rendered, size: .zero)
     }
 
     private func scheduleNextPreload() {
@@ -711,7 +767,7 @@ public struct DetailView: View {
     }
 
     private func updateEditedImage() {
-        guard let sourceCG = sourceCGImage else { return }
+        guard let sourceCG = originalCG else { return }
         guard isEditing else { editedImage = nil; return }
         editedImage = pipeline.render(source: sourceCG, includeCrop: !isCropping)
     }
@@ -720,7 +776,7 @@ public struct DetailView: View {
         isEditing = false
         editMode = .adjust
         cropAspect = .free
-        pipeline.reset()
+        pipeline.clear()
         editedImage = nil
     }
 
@@ -732,17 +788,43 @@ public struct DetailView: View {
         }
     }
 
+    /// Keeps the original and saves the edits beside it.
+    private func saveRecipe() async {
+        guard let item = appState.selectedItem, let store = recipeStore else { return }
+        let recipe = pipeline.recipe
+        do {
+            try await store.saveEditRecipe(recipe, for: item)
+            savedRecipe = recipe.isIdentity ? nil : recipe
+            resetEditingState()
+            await showEdits(savedRecipe)
+        } catch {
+            appState.errorMessage = "Failed to save edits: \(error.localizedDescription)"
+        }
+    }
+
+    /// Writes the edits into the original; any saved edits are then part of it.
     private func saveImageReplace() async {
         guard let item = appState.selectedItem, let source = appState.mediaSource as? WritableMediaSource else { return }
-        guard let sourceCG = sourceCGImage else { return }
+        guard let sourceCG = originalCG else { return }
 
         let format = item.url.pathExtension.lowercased() == "png" ? "png" : "jpeg"
+        let recipe = pipeline.recipe
         let imageData = pipeline.exportData(source: sourceCG, format: format)
 
         do {
             try await source.saveImage(imageData, for: item)
+            // The edits are in the pixels now; a recipe would apply them twice.
+            if let store = appState.mediaSource as? EditRecipeStore {
+                try await store.saveEditRecipe(nil, for: item)
+            }
             appState.invalidateThumbnail(for: item)
+            if let baked = ImageEditingPipeline.render(recipe, source: sourceCG) {
+                originalCG = baked
+                originalImage = NSImage(cgImage: baked, size: .zero)
+            }
+            savedRecipe = nil
             resetEditingState()
+            await showEdits(nil)
         } catch {
             appState.errorMessage = "Failed to save image: \(error.localizedDescription)"
         }
@@ -750,7 +832,7 @@ public struct DetailView: View {
 
     private func saveImageCopy() async {
         guard let item = appState.selectedItem, let source = appState.mediaSource as? WritableMediaSource else { return }
-        guard let sourceCG = sourceCGImage else { return }
+        guard let sourceCG = originalCG else { return }
 
         let format = item.url.pathExtension.lowercased() == "png" ? "png" : "jpeg"
         let imageData = pipeline.exportData(source: sourceCG, format: format)

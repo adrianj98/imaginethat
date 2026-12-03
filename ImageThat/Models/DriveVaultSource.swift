@@ -121,3 +121,13 @@ extension DriveVaultSource: OfflineCaching {
         GocryptfsTransfer.uncache(session: bridge.sessionID, path: item.url.path)
     }
 }
+
+extension DriveVaultSource: EditRecipeStore {
+    public func loadEditRecipe(for item: MediaItem) async throws -> EditRecipe? {
+        try await vault.loadEditRecipe(for: item)
+    }
+
+    public func saveEditRecipe(_ recipe: EditRecipe?, for item: MediaItem) async throws {
+        try await vault.saveEditRecipe(recipe, for: item)
+    }
+}

@@ -169,6 +169,8 @@ public final class RemoteVaultSource: WritableMediaSource, @unchecked Sendable {
     public func deleteItem(_ item: MediaItem) async throws {
         dropCached(item.url.path)
         try await client.delete(vaultID: vaultID, path: item.url.path)
+        let sidecar = EditRecipe.sidecarPath(for: item.url.path)
+        if await hasFile(sidecar) { try? await client.delete(vaultID: vaultID, path: sidecar) }
     }
 
     /// `destinationPath` is a directory, as for VaultSource.
@@ -176,6 +178,16 @@ public final class RemoteVaultSource: WritableMediaSource, @unchecked Sendable {
         // The cache is keyed by path; the copy would be orphaned by the move.
         dropCached(item.url.path)
         try await client.move(vaultID: vaultID, from: item.url.path, to: join(destinationPath, item.name))
+        // The edits go with the photo; a photo without any moves on its own.
+        let sidecar = EditRecipe.sidecarPath(for: item.url.path)
+        if await hasFile(sidecar) {
+            try? await client.move(vaultID: vaultID, from: sidecar,
+                                   to: join(destinationPath, EditRecipe.sidecarName(for: item.name)))
+        }
+    }
+
+    private func hasFile(_ path: String) async -> Bool {
+        (try? await client.fileSize(vaultID: vaultID, path: path)) != nil
     }
 
     public func createDirectory(named name: String) async throws {
@@ -263,5 +275,22 @@ extension RemoteVaultSource: OfflineCaching {
 
     public func prefetch(_ item: MediaItem) async {
         cache?.prefetch(path: item.url.path, head: PrefetchSize.head, tail: PrefetchSize.tail)
+    }
+}
+
+extension RemoteVaultSource: EditRecipeStore {
+    public func loadEditRecipe(for item: MediaItem) async throws -> EditRecipe? {
+        let path = EditRecipe.sidecarPath(for: item.url.path)
+        guard await hasFile(path) else { return nil }
+        return try EditRecipe.decode(await client.fileData(vaultID: vaultID, path: path))
+    }
+
+    public func saveEditRecipe(_ recipe: EditRecipe?, for item: MediaItem) async throws {
+        let path = EditRecipe.sidecarPath(for: item.url.path)
+        // The server never overwrites, so an older recipe goes first.
+        if await hasFile(path) { try await client.delete(vaultID: vaultID, path: path) }
+        guard let recipe, !recipe.isIdentity else { return }
+        try await client.upload(vaultID: vaultID, directory: parentDirectory(item.url.path),
+                                name: EditRecipe.sidecarName(for: item.name), data: recipe.encoded())
     }
 }

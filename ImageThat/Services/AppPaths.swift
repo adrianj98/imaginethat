@@ -29,6 +29,10 @@ public enum AppPaths {
     public static let passwordsDir: URL = ensureDir(root.appendingPathComponent("passwords", isDirectory: true))
 
 
+    /// `~/.imagethat/looks` — `.cube` colour looks the user adds; each file is
+    /// a look in the edit panel.
+    public static let looksDir: URL = ensureDir(root.appendingPathComponent("looks", isDirectory: true))
+
     private static func ensureDir(_ url: URL) -> URL {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

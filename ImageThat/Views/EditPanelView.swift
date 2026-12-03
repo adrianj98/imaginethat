@@ -1,7 +1,9 @@
 import SwiftUI
+import AppKit
 
 enum EditMode: String, CaseIterable {
     case adjust = "Adjust"
+    case looks = "Looks"
     case crop = "Crop"
 }
 
@@ -31,11 +33,16 @@ struct EditPanelView: View {
     @Binding var aspect: CropAspect
     let fileName: String
     let isSourceWritable: Bool
+    /// The source can keep edits beside the photo (an edit recipe).
+    let keepsEdits: Bool
+    @State private var looks: [Look] = LookLibrary.shared.looks
+    @State private var lookProblems: [String] = LookLibrary.shared.problems
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             switch mode {
-            case .adjust: adjustSection
+            case .adjust: ScrollView { adjustSection.padding(.trailing, 4) }.scrollIndicators(.never)
+            case .looks: looksSection
             case .crop: cropSection
             }
 
@@ -63,17 +70,85 @@ struct EditPanelView: View {
         let copyName = ext.isEmpty ? "\(base)-edited" : "\(base)-edited.\(ext)"
         let copy = Text("Save Copy").bold().foregroundColor(.white) + Text(" adds \(copyName) beside it.")
         guard isSourceWritable else { return copy }
-        return Text("Replace").bold().foregroundColor(.white) + Text(" writes over the original. ") + copy
+        let replace = Text("Replace").bold().foregroundColor(.white) + Text(" writes the edits into the original. ")
+        guard keepsEdits else { return replace + copy }
+        return Text("Save").bold().foregroundColor(.white)
+            + Text(" keeps the original and the edits beside it, to change or undo later. ") + replace + copy
     }
 
     private var adjustSection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SectionHeading(title: "Light & color")
+            SectionHeading(title: "Light")
+            slider("Exposure", value: $pipeline.exposure, range: -2...2, display: { $0 * 50 })
             slider("Brightness", value: $pipeline.brightness, range: -1...1, display: { $0 * 100 })
             slider("Contrast", value: $pipeline.contrast, range: 0...2, display: { ($0 - 1) * 100 })
+            slider("Highlights", value: $pipeline.highlights, range: -1...1, display: { $0 * 100 })
+            slider("Shadows", value: $pipeline.shadows, range: -1...1, display: { $0 * 100 })
+            SectionHeading(title: "Color")
             slider("Saturation", value: $pipeline.saturation, range: 0...2, display: { ($0 - 1) * 100 })
+            slider("Vibrance", value: $pipeline.vibrance, range: -1...1, display: { $0 * 100 })
+            slider("Warmth", value: $pipeline.warmth, range: -1...1, display: { $0 * 100 })
+            slider("Tint", value: $pipeline.tint, range: -1...1, display: { $0 * 100 })
+            SectionHeading(title: "Detail")
             slider("Sharpness", value: $pipeline.sharpness, range: 0...1, display: { $0 * 100 })
+            slider("Vignette", value: $pipeline.vignette, range: 0...1, display: { $0 * 100 })
         }
+    }
+
+    private var looksSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeading(title: "Look")
+            ScrollView {
+                VStack(spacing: 4) {
+                    lookRow(id: nil, name: "None")
+                    ForEach(looks) { look in lookRow(id: look.id, name: look.name) }
+                    if let id = pipeline.look, !looks.contains(where: { $0.id == id }) {
+                        // Saved with a look this Mac doesn't have; the photo shows without it.
+                        lookRow(id: id, name: "\(id.split(separator: ":").last.map(String.init) ?? id) (missing)")
+                    }
+                }
+            }
+            .frame(maxHeight: 300)
+            if pipeline.look != nil {
+                slider("Amount", value: $pipeline.lookAmount, range: 0...1, display: { $0 * 100 })
+            }
+            Button("Open Looks Folder") {
+                NSWorkspace.shared.open(LookLibrary.shared.folder)
+            }
+            .buttonStyle(PillButtonStyle(dark: true, height: 32))
+            .frame(maxWidth: .infinity)
+            .help("Put .cube look files in this folder; each one becomes a look here.")
+            ForEach(lookProblems, id: \.self) { problem in
+                Text(problem).font(.system(size: 11)).foregroundStyle(.orange)
+            }
+        }
+        .onAppear {
+            // Pick up .cube files added since the panel was last open.
+            LookLibrary.shared.reload()
+            looks = LookLibrary.shared.looks
+            lookProblems = LookLibrary.shared.problems
+        }
+    }
+
+    private func lookRow(id: String?, name: String) -> some View {
+        let on = pipeline.look == id
+        return Button {
+            pipeline.look = id
+            if id != nil && pipeline.lookAmount == 0 { pipeline.lookAmount = 1 }
+        } label: {
+            HStack {
+                Text(name).lineLimit(1)
+                Spacer()
+                if on { Image(systemName: "checkmark") }
+            }
+            .font(.system(size: 13, weight: on ? .semibold : .regular))
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(on ? 0.16 : 0.05)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func slider(_ title: String, value: Binding<Float>, range: ClosedRange<Float>,

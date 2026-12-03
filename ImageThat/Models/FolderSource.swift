@@ -135,12 +135,15 @@ public final class FolderSource: WritableMediaSource, @unchecked Sendable {
 
     public func deleteItem(_ item: MediaItem) async throws {
         try FileManager.default.removeItem(at: item.url)
+        try? FileManager.default.removeItem(at: Self.sidecarURL(for: item.url))
     }
 
     public func moveItem(_ item: MediaItem, to destinationPath: String) async throws {
         let sourceFileName = item.url.lastPathComponent
         let destinationURL = rootURL.appendingPathComponent(destinationPath).appendingPathComponent(sourceFileName)
         try FileManager.default.moveItem(at: item.url, to: destinationURL)
+        // The edits go with the photo; a photo without any moves on its own.
+        try? FileManager.default.moveItem(at: Self.sidecarURL(for: item.url), to: Self.sidecarURL(for: destinationURL))
     }
 
     public func createDirectory(named name: String) async throws {
@@ -174,5 +177,26 @@ public enum MediaError: LocalizedError {
         case .vaultNotUnlocked: return "Vault is not unlocked"
         case .decryptionFailed(let msg): return "Decryption failed: \(msg)"
         }
+    }
+}
+
+extension FolderSource: EditRecipeStore {
+    static func sidecarURL(for url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent(EditRecipe.sidecarName(for: url.lastPathComponent))
+    }
+
+    public func loadEditRecipe(for item: MediaItem) async throws -> EditRecipe? {
+        let url = Self.sidecarURL(for: item.url)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try EditRecipe.decode(Data(contentsOf: url))
+    }
+
+    public func saveEditRecipe(_ recipe: EditRecipe?, for item: MediaItem) async throws {
+        let url = Self.sidecarURL(for: item.url)
+        guard let recipe, !recipe.isIdentity else {
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            return
+        }
+        try recipe.encoded().write(to: url, options: .atomic)
     }
 }

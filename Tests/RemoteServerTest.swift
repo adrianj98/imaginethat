@@ -150,13 +150,29 @@ enum RemoteServerTest {
             check("saveImage replaces in place", replaced.size.width == 320 && afterSave.count == 2,
                   "size=\(replaced.size) items=\(afterSave)")
 
+            // Edit recipes: saved beside the photo, hidden, replaced, removed.
+            var recipe = EditRecipe()
+            recipe.exposure = 0.5
+            try await photos.saveEditRecipe(recipe, for: image)
+            recipe.look = "builtin:mono"
+            try await photos.saveEditRecipe(recipe, for: image)
+            let loadedRecipe = try await photos.loadEditRecipe(for: image)
+            check("server: a saved recipe is replaced and reads back", loadedRecipe == recipe, "got \(String(describing: loadedRecipe))")
+            check("server: the recipe file is hidden", try await photos.listMedia().count == 2, "")
+            try await photos.saveEditRecipe(nil, for: image)
+            check("server: saving no recipe removes it", try await photos.loadEditRecipe(for: image) == nil, "")
+            try await photos.saveEditRecipe(recipe, for: copy)
+
             // Move into the vault root, then delete.
             try await photos.moveItem(copy, to: "")
             let rootNames = try await root.listMedia().map(\.name)
             check("moveItem", rootNames == [copy.name], "root has \(rootNames)")
             let moved = try await root.listMedia()[0]
+            check("server: the recipe moves with the photo", try await root.loadEditRecipe(for: moved) == recipe, "")
+            check("server: no recipe is left behind", try await photos.loadEditRecipe(for: copy) == nil, "")
             try await root.deleteItem(moved)
             check("deleteItem", try await root.listMedia().isEmpty, "")
+            check("server: deleting the photo deletes its recipe", try await root.loadEditRecipe(for: moved) == nil, "")
 
             // Video: streamed upload of a large file, byte-exact range reads,
             // playback with a seek, thumbnail.

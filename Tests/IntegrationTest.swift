@@ -238,6 +238,9 @@ struct IntegrationTest {
         // === Test 8: Copy to the clipboard ===
         await CopyTest.run { check($0, $1, $2) }
 
+        // === Test 9: Edit recipes and looks ===
+        await EditRecipeTest.run { check($0, $1, $2) }
+
         // === Summary ===
         print("\n=== Results: \(passed) passed, \(failed) failed ===")
         if failed > 0 {

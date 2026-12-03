@@ -206,10 +206,17 @@ public final class VaultSource: WritableMediaSource, @unchecked Sendable {
 
     public func deleteItem(_ item: MediaItem) async throws {
         try bridge.deleteFile(path: item.url.path)
+        let sidecar = EditRecipe.sidecarPath(for: item.url.path)
+        if (try? bridge.fileSize(path: sidecar)) != nil { try? bridge.deleteFile(path: sidecar) }
     }
 
     public func moveItem(_ item: MediaItem, to destinationPath: String) async throws {
         try bridge.moveFile(fromPath: item.url.path, toDirectory: destinationPath)
+        // The edits go with the photo; a photo without any moves on its own.
+        let sidecar = EditRecipe.sidecarPath(for: item.url.path)
+        if (try? bridge.fileSize(path: sidecar)) != nil {
+            try? bridge.moveFile(fromPath: sidecar, toDirectory: destinationPath)
+        }
     }
 
     public func createDirectory(named name: String) async throws {
@@ -225,4 +232,21 @@ public final class VaultSource: WritableMediaSource, @unchecked Sendable {
 
     public func copyEndpoint(forDestination path: String) -> CopyEndpoint? { .vault(bridge, path) }
 
+}
+
+extension VaultSource: EditRecipeStore {
+    public func loadEditRecipe(for item: MediaItem) async throws -> EditRecipe? {
+        let path = EditRecipe.sidecarPath(for: item.url.path)
+        guard (try? bridge.fileSize(path: path)) != nil else { return nil }
+        return try EditRecipe.decode(readFileInChunks(path: path))
+    }
+
+    public func saveEditRecipe(_ recipe: EditRecipe?, for item: MediaItem) async throws {
+        let path = EditRecipe.sidecarPath(for: item.url.path)
+        guard let recipe, !recipe.isIdentity else {
+            if (try? bridge.fileSize(path: path)) != nil { try bridge.deleteFile(path: path) }
+            return
+        }
+        try bridge.writeFile(path: path, data: recipe.encoded())
+    }
 }
