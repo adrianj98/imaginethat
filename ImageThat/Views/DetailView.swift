@@ -12,6 +12,8 @@ public struct DetailView: View {
     @State private var originalCG: CGImage?
     /// The edits saved beside the photo, shown on top of the original.
     @State private var savedRecipe: EditRecipe?
+    @State private var isAutoRunning = false
+    @State private var autoNote: String?
     @State private var isLoadingMedia = false
     @GestureState private var dragOffset: CGFloat = 0
     @State private var zoom = ViewerZoom()
@@ -122,7 +124,8 @@ public struct DetailView: View {
                     if isEditing {
                         EditPanelView(pipeline: pipeline, mode: editMode, aspect: $cropAspect,
                                       fileName: item.name, isSourceWritable: appState.isSourceWritable,
-                                      keepsEdits: recipeStore != nil)
+                                      keepsEdits: recipeStore != nil,
+                                      onAuto: runAuto, isAutoRunning: isAutoRunning, autoNote: autoNote)
                     } else if showInfo {
                         ItemInfoCard(item: item, dark: true,
                                      image: item.mediaType == .image ? sourceCGImage : nil,
@@ -772,7 +775,29 @@ public struct DetailView: View {
         editedImage = pipeline.render(source: sourceCG, includeCrop: !isCropping)
     }
 
+    /// Sets the sliders to macOS's correction, worked out off the main thread.
+    private func runAuto() {
+        guard let original = originalCG, !isAutoRunning else { return }
+        let current = pipeline.recipe
+        isAutoRunning = true
+        autoNote = nil
+        Task {
+            let suggested = await Task.detached(priority: .userInitiated) {
+                AutoEnhance.recipe(for: original, current: current)
+            }.value
+            isAutoRunning = false
+            // The photo may have changed, or editing ended, while it worked.
+            guard isEditing, originalCG === original else { return }
+            if let suggested, suggested != current {
+                pipeline.recipe = suggested
+            } else {
+                autoNote = "This photo already looks balanced."
+            }
+        }
+    }
+
     private func resetEditingState() {
+        autoNote = nil
         isEditing = false
         editMode = .adjust
         cropAspect = .free
