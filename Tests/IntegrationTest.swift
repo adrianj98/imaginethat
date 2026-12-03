@@ -12,6 +12,11 @@ struct IntegrationTest {
             ViewerUITest.run(folder: CommandLine.arguments[2], output: CommandLine.arguments[3])
             exit(0)
         }
+        // `IntegrationTest auto-report <photos> <output>` checks Auto on real photos.
+        if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "auto-report" {
+            AutoReport.run(folder: CommandLine.arguments[2], output: CommandLine.arguments[3])
+            exit(0)
+        }
         if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "copy-ui" {
             CopyUITest.run(folder: CommandLine.arguments[2], output: CommandLine.arguments[3])
         }

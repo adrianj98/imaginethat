@@ -4,66 +4,96 @@ import CoreGraphics
 /// One-click Auto: macOS works out how the photo should be corrected, and the
 /// result becomes ordinary slider values.
 ///
-/// Core Image's `autoAdjustmentFilters` (face-aware colour balance, vibrance,
-/// tone curve, highlights and shadows) is applied to a small copy of the photo.
-/// Then the edit sliders are searched for the values that make our own
-/// renderer match that copy. Auto therefore only ever sets sliders: what it did
-/// is visible, can be tweaked, saves as an edit recipe, and renders the same
-/// on any app that reads recipes. Rotation, crop, look, sharpness and vignette
-/// are left as they are. A photo without faces also has its colour cast
-/// halved, which macOS's correction doesn't do.
+/// Core Image's `autoAdjustmentFilters` suggests a correction: vibrance, a
+/// tone curve with shadow lift, and colour balance when it finds a face. Auto
+/// copies that intent onto the sliders, so what it did is visible, can be
+/// tweaked or reset, saves as an edit recipe, and renders the same on any app
+/// that reads recipes. Rotation, crop, look, sharpness and vignette stay.
+///
+/// - Vibrance is macOS's own value (the same filter).
+/// - Tone (exposure, contrast, shadows, highlights) is searched so our
+///   renderer gives the same five brightness levels as macOS's correction,
+///   near-black to near-white. A small cost on each slider keeps them near zero:
+///   of the settings that match, the gentlest wins.
+/// - Warmth and tint change only when macOS balanced a face. Measured on the
+///   Kodak test photos (`IntegrationTest auto-report`), guessing a cast
+///   without one made more photos worse than better, so Auto doesn't.
+/// - Auto doesn't darken beyond what macOS suggests (it rarely does). Pulling
+///   high midtones down fixed some over-bright copies on the Kodak photos but
+///   wrecked a hazy, high-key one, so it was taken out. On a photo that is
+///   already bright, Auto doesn't raise exposure or highlights either, which
+///   macOS's white-point stretch would otherwise do.
 public enum AutoEnhance {
     /// The photo's brightness spread and colour, measured on a small copy.
     public struct Stats: Equatable, Sendable {
+        public var blacks: Double      // 2nd percentile luminance
         public var shadows: Double     // 10th percentile luminance
         public var midtones: Double    // median luminance
         public var highlights: Double  // 90th percentile luminance
+        public var whites: Double      // 98th percentile luminance
         // A cast is a ratio: brightening a photo makes the same cast bigger in
         // absolute terms, so both are relative to the mean luminance.
         public var warmth: Double      // mean red minus blue, over mean luminance
         public var tint: Double        // mean green minus mean of red and blue, over mean luminance
         public var colorfulness: Double // mean of max minus min channel
 
-        /// How far apart two photos look, weighting a colour cast above a
-        /// small tone difference because it shows more.
-        func distance(to o: Stats) -> Double {
-            let tone = pow(shadows - o.shadows, 2) + pow(midtones - o.midtones, 2) + pow(highlights - o.highlights, 2)
-            let color = (pow(warmth - o.warmth, 2) + pow(tint - o.tint, 2)) * 0.25
-            return tone + 2 * color + pow(colorfulness - o.colorfulness, 2)
+        public func toneDistance(to o: Stats) -> Double {
+            pow(blacks - o.blacks, 2) + pow(shadows - o.shadows, 2) + pow(midtones - o.midtones, 2)
+                + pow(highlights - o.highlights, 2) + pow(whites - o.whites, 2)
+        }
+
+        public func colorDistance(to o: Stats) -> Double {
+            pow(warmth - o.warmth, 2) + pow(tint - o.tint, 2)
+        }
+
+        /// How far apart two photos look overall.
+        public func distance(to o: Stats) -> Double {
+            toneDistance(to: o) + 0.5 * colorDistance(to: o) + pow(colorfulness - o.colorfulness, 2)
         }
     }
 
     /// Longest side of the copy that is analysed and matched.
     static let proxySide: CGFloat = 128
-
+    /// A photo with midtones above this is already bright.
+    static let brightMidtones = 0.55
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
-    /// `current` with its light and colour sliders set to Apple's correction
+    typealias Knob = (key: WritableKeyPath<EditRecipe, Float>, range: ClosedRange<Float>, step: Float, neutral: Float)
+    static let toneKnobs: [Knob] = [
+        (\.exposure, -1.5...1.5, 0.3, 0),
+        (\.contrast, 0.7...1.5, 0.1, 1),
+        (\.shadows, -0.8...0.8, 0.2, 0),
+        (\.highlights, -0.8...0.8, 0.2, 0),
+    ]
+    static let colorKnobs: [Knob] = [
+        (\.warmth, -1...1, 0.2, 0),
+        (\.tint, -1...1, 0.2, 0),
+    ]
+
+    /// `current` with its light and colour sliders set to macOS's correction
     /// for `source`; nil when macOS suggests no change.
     public static func recipe(for source: CGImage, current: EditRecipe = EditRecipe()) -> EditRecipe? {
         let proxy = proxyImage(CIImage(cgImage: source))
-        let filters = proxy.autoAdjustmentFilters(options: [.redEye: false])
-        guard !filters.isEmpty else { return nil }
-        var target = proxy
-        for filter in filters {
-            filter.setValue(target, forKey: kCIInputImageKey)
-            if let out = filter.outputImage { target = out }
+        guard let plan = plan(for: proxy) else { return nil }
+        var fitted = EditRecipe()
+        fitted.vibrance = plan.vibrance
+        var knobs = toneKnobs
+        if let own = stats(of: proxy), own.midtones > brightMidtones {
+            knobs = knobs.map { knob in
+                guard knob.key == \EditRecipe.exposure || knob.key == \EditRecipe.highlights else { return knob }
+                return (knob.key, knob.range.lowerBound...0, knob.step, knob.neutral)
+            }
         }
-        guard var goal = stats(of: target.cropped(to: proxy.extent)) else { return nil }
-        // macOS balances colour only by skin tones (CIFaceBalance). Without a
-        // face, take an overall colour cast half-way to neutral: enough to fix
-        // a blue indoor shot, not so much that a sunset turns grey.
-        if !filters.contains(where: { $0.name == "CIFaceBalance" }) {
-            goal.warmth *= 0.5
-            goal.tint *= 0.5
+        fitted = fit(proxy, start: fitted, knobs: knobs) { $0.toneDistance(to: plan.goal) }
+        if plan.balancesFace {
+            fitted = fit(proxy, start: fitted, knobs: colorKnobs) { $0.colorDistance(to: plan.goal) }
         }
-        let fitted = fit(proxy, to: goal)
 
         var result = current
         result.exposure = fitted.exposure
-        result.brightness = fitted.brightness
+        result.brightness = 0
         result.contrast = fitted.contrast
-        result.saturation = fitted.saturation
+        result.saturation = 1
         result.highlights = fitted.highlights
         result.shadows = fitted.shadows
         result.warmth = fitted.warmth
@@ -72,26 +102,46 @@ public enum AutoEnhance {
         return result
     }
 
-    /// The sliders, starting from none, that bring `proxy` closest to `goal`:
-    /// a coordinate search, halving the step each round. Values are rounded to
-    /// whole slider points so the panel shows tidy numbers.
-    public static func fit(_ proxy: CIImage, to goal: Stats) -> EditRecipe {
-        typealias Knob = (key: WritableKeyPath<EditRecipe, Float>, range: ClosedRange<Float>, step: Float)
-        let knobs: [Knob] = [
-            (\.exposure, -1.5...1.5, 0.4),
-            (\.shadows, -0.8...0.8, 0.3),
-            (\.highlights, -0.8...0.8, 0.3),
-            (\.warmth, -1...1, 0.3),
-            (\.tint, -1...1, 0.3),
-            (\.vibrance, -0.6...0.8, 0.3),
-        ]
-        var best = EditRecipe()
-        var bestDistance = distance(best, proxy, goal)
+    /// What macOS suggests for `proxy`: its result measured, its vibrance, and
+    /// whether it balanced a face. nil when it suggests nothing.
+    public struct Plan {
+        public var goal: Stats
+        public var vibrance: Float
+        public var balancesFace: Bool
+    }
+
+    public static func plan(for proxy: CIImage) -> Plan? {
+        let filters = proxy.autoAdjustmentFilters(options: [.redEye: false])
+        guard !filters.isEmpty else { return nil }
+        var target = proxy
+        var vibrance: Float = 0
+        for filter in filters {
+            if filter.name == "CIVibrance", let amount = filter.value(forKey: "inputAmount") as? NSNumber {
+                vibrance = (amount.floatValue * 100).rounded() / 100
+            }
+            filter.setValue(target, forKey: kCIInputImageKey)
+            if let out = filter.outputImage { target = out }
+        }
+        guard let goal = stats(of: target.cropped(to: proxy.extent)) else { return nil }
+        return Plan(goal: goal, vibrance: vibrance,
+                    balancesFace: filters.contains { $0.name == "CIFaceBalance" })
+    }
+
+    /// The `knobs`, starting from `start`, that make `cost` of our render of
+    /// `proxy` smallest, plus a small cost per slider away from neutral: a
+    /// coordinate search that keeps stepping while it helps and halves the
+    /// step each round. Values are rounded to whole slider points.
+    static func fit(_ proxy: CIImage, start: EditRecipe, knobs: [Knob], cost: (Stats) -> Double) -> EditRecipe {
+        func total(_ r: EditRecipe) -> Double {
+            guard let s = stats(of: ImageEditingPipeline.apply(r, to: proxy)) else { return .infinity }
+            let effort = knobs.reduce(0.0) { $0 + pow(Double(r[keyPath: $1.key] - $1.neutral), 2) }
+            return cost(s) + 0.0004 * effort
+        }
+        var best = start
+        var bestCost = total(best)
         var scale: Float = 1
         for _ in 0..<5 {
             for knob in knobs {
-                // Keep stepping one way while it helps, so a slider can travel
-                // its whole range in one round.
                 for direction: Float in [1, -1] {
                     var moved = false
                     while true {
@@ -100,10 +150,10 @@ public enum AutoEnhance {
                         let clamped = min(max(value, knob.range.lowerBound), knob.range.upperBound)
                         guard clamped != trial[keyPath: knob.key] else { break }
                         trial[keyPath: knob.key] = clamped
-                        let d = distance(trial, proxy, goal)
-                        guard d < bestDistance else { break }
+                        let c = total(trial)
+                        guard c < bestCost else { break }
                         best = trial
-                        bestDistance = d
+                        bestCost = c
                         moved = true
                     }
                     if moved { break }
@@ -115,9 +165,11 @@ public enum AutoEnhance {
         return best
     }
 
-    private static func distance(_ recipe: EditRecipe, _ proxy: CIImage, _ goal: Stats) -> Double {
-        guard let s = stats(of: ImageEditingPipeline.apply(recipe, to: proxy)) else { return .infinity }
-        return s.distance(to: goal)
+    /// The tone and colour sliders, from none, that bring `proxy` closest to
+    /// `goal` overall. For tests and the report.
+    public static func fit(_ proxy: CIImage, to goal: Stats) -> EditRecipe {
+        let tone = fit(proxy, start: EditRecipe(), knobs: toneKnobs) { $0.toneDistance(to: goal) }
+        return fit(proxy, start: tone, knobs: colorKnobs) { $0.colorDistance(to: goal) }
     }
 
     public static func proxyImage(_ image: CIImage) -> CIImage {
@@ -154,7 +206,7 @@ public enum AutoEnhance {
         let n = Double(lumas.count)
         let meanLuma = max(lumaSum / n, 0.02)
         func pct(_ p: Double) -> Double { lumas[min(lumas.count - 1, Int(p * n))] }
-        return Stats(shadows: pct(0.1), midtones: pct(0.5), highlights: pct(0.9),
+        return Stats(blacks: pct(0.02), shadows: pct(0.1), midtones: pct(0.5), highlights: pct(0.9), whites: pct(0.98),
                      warmth: warm / n / meanLuma, tint: tint / n / meanLuma, colorfulness: colorful / n)
     }
 }

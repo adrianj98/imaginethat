@@ -43,8 +43,18 @@ enum AutoEnhanceTest {
         let corrected = AutoEnhance.stats(of: ImageEditingPipeline.apply(tone, to: CIImage(cgImage: dim)))!
         check("Auto brightens a dark photo", corrected.midtones > original.midtones + 0.03,
               "midtones \(original.midtones) → \(corrected.midtones); \(tone)")
-        check("Auto takes out a blue cast", corrected.warmth > original.warmth + 0.02,
-              "warmth \(original.warmth) → \(corrected.warmth); \(tone)")
+        // Without a face macOS doesn't balance colour, and guessing a cast made
+        // more Kodak photos worse than better, so Auto leaves colour alone.
+        check("Auto leaves colour alone without a face", tone.warmth == 0 && tone.tint == 0, "\(tone)")
+        check("Auto leaves brightness and saturation neutral",
+              tone.brightness == 0 && tone.saturation == 1, "\(tone)")
+
+        // On a photo that is already bright, Auto doesn't brighten it further.
+        let bright = CIImage(cgImage: photo).applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: 1.0])
+        if let brightCG = CIContext().createCGImage(bright, from: bright.extent),
+           let lifted = AutoEnhance.recipe(for: brightCG) {
+            check("Auto doesn't brighten an already bright photo", lifted.exposure <= 0 && lifted.highlights <= 0, "\(lifted)")
+        }
         check("Auto's values are whole slider points",
               [tone.exposure, tone.shadows, tone.highlights, tone.warmth, tone.tint, tone.vibrance]
                 .allSatisfy { abs($0 * 100 - ($0 * 100).rounded()) < 0.001 }, "\(tone)")
