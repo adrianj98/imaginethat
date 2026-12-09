@@ -10,6 +10,12 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Frees the AI model first: its library aborts, leaving a crash report,
+    /// if the process exits with a model still loaded.
+    public func applicationWillTerminate(_ notification: Notification) {
+        AIEditor.shared.unloadNow()
+    }
+
     /// Copies can't continue after a quit, so ask first, and let the ones
     /// being stopped clean up their temp files before the process goes.
     @MainActor public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

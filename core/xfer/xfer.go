@@ -103,6 +103,13 @@ func (p *Progress) Snapshot() (done, total, retries int64) {
 	return p.done.Load(), p.total.Load(), p.retries.Load()
 }
 
+// Set reports progress made by something other than a Reader, such as a
+// model download.
+func (p *Progress) Set(done, total int64) {
+	p.done.Store(done)
+	p.total.Store(total)
+}
+
 // Reset clears the counters for the next file of a multi-file job.
 func (p *Progress) Reset() {
 	p.done.Store(0)

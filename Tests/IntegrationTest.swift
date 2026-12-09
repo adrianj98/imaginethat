@@ -21,6 +21,12 @@ struct IntegrationTest {
             CopyUITest.run(folder: CommandLine.arguments[2], output: CommandLine.arguments[3])
         }
 
+        // `IntegrationTest ai-ui <installed models dir> <output>` saves pictures of the AI panel.
+        if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "ai-ui" {
+            await AIEditTest.renders(modelsDir: CommandLine.arguments[2], output: CommandLine.arguments[3])
+            exit(0)
+        }
+
         var passed = 0
         var failed = 0
 
@@ -32,6 +38,18 @@ struct IntegrationTest {
                 print("  FAIL: \(name) \(detail)")
                 failed += 1
             }
+        }
+
+        // `IntegrationTest ai-edit` runs only the AI edit tests; with
+        // `<models dir> <photo> <output png>` it also does a real edit.
+        if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "ai-edit" {
+            await AIEditTest.run { check($0, $1, $2) }
+            if CommandLine.arguments.count == 5 {
+                await AIEditTest.real(modelsDir: CommandLine.arguments[2], photo: CommandLine.arguments[3],
+                                      output: CommandLine.arguments[4]) { check($0, $1, $2) }
+            }
+            print("\n=== Results: \(passed) passed, \(failed) failed ===")
+            exit(failed > 0 ? 1 : 0)
         }
 
         // `IntegrationTest next-video` runs only the next-video test.
@@ -257,6 +275,9 @@ struct IntegrationTest {
 
         // === Test 11: Next video in the viewer ===
         await NextVideoTest.run { check($0, $1, $2) }
+
+        // === Test 12: AI edits (no model needed) ===
+        await AIEditTest.run { check($0, $1, $2) }
 
         // === Summary ===
         print("\n=== Results: \(passed) passed, \(failed) failed ===")

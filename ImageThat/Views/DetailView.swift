@@ -45,6 +45,11 @@ public struct DetailView: View {
     @State private var editMode: EditMode = .adjust
     @State private var cropAspect: CropAspect = .free
     @State private var isSaving = false
+    /// The AI tab's state, and the picture an AI edit made. While there is
+    /// one, the sliders and saving work on it instead of the original.
+    @StateObject private var ai = AIEditSession()
+    @State private var aiBase: CGImage?
+    private var editSourceCG: CGImage? { aiBase ?? originalCG }
 
     @AppStorage("viewerShowInfo") private var showInfo = true
 
@@ -126,7 +131,9 @@ public struct DetailView: View {
                         EditPanelView(pipeline: pipeline, mode: editMode, aspect: $cropAspect,
                                       fileName: item.name, isSourceWritable: appState.isSourceWritable,
                                       keepsEdits: recipeStore != nil,
-                                      onAuto: runAuto, isAutoRunning: isAutoRunning, autoNote: autoNote)
+                                      onAuto: runAuto, isAutoRunning: isAutoRunning, autoNote: autoNote,
+                                      ai: ai, aiPhotoSize: aiPhotoSize, hasAIResult: aiBase != nil,
+                                      onAIEdit: runAIEdit, onAICancel: { AIEditor.shared.cancel() }, onAIUndo: undoAIEdit)
                     } else if showInfo {
                         ItemInfoCard(item: item, dark: true,
                                      image: item.mediaType == .image ? sourceCGImage : nil,
@@ -532,7 +539,7 @@ public struct DetailView: View {
                 Text(appState.selectedItem?.name ?? "")
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
-                if pipeline.hasUnsavedChanges {
+                if pipeline.hasUnsavedChanges || aiBase != nil {
                     Text("Edited").font(.system(size: 12)).foregroundStyle(Glass.edited).padding(.leading, 6)
                 }
             }
@@ -563,18 +570,23 @@ public struct DetailView: View {
                     .buttonStyle(PillButtonStyle(kind: .quiet, dark: true))
                     .keyboardShortcut(.cancelAction)
                 Button("Save Copy") { save { await saveImageCopy() } }
-                    .buttonStyle(PillButtonStyle(kind: appState.isSourceWritable ? .quiet : .prominent, dark: true))
+                    .buttonStyle(PillButtonStyle(kind: appState.isSourceWritable && aiBase == nil ? .quiet : .prominent, dark: true))
                     .help("Save the edited photo as a new file beside the original")
+                    .disabled(ai.isRunning)
                 if appState.isSourceWritable {
                     Button("Replace") { save { await saveImageReplace() } }
                         .buttonStyle(PillButtonStyle(kind: recipeStore == nil ? .prominent : .quiet, dark: true))
                         .help("Write the edits into the original file; they can't be undone afterwards")
+                        .disabled(ai.isRunning)
                 }
                 if recipeStore != nil {
+                    // An AI edit makes new pixels, which a recipe of slider
+                    // settings can't hold: it is saved as a copy or a replacement.
                     Button("Save") { save { await saveRecipe() } }
-                        .buttonStyle(PillButtonStyle(kind: .prominent, dark: true))
-                        .disabled(!pipeline.hasUnsavedChanges)
-                        .help("Keep the original and save the edits beside it, to change or undo later")
+                        .buttonStyle(PillButtonStyle(kind: aiBase == nil ? .prominent : .quiet, dark: true))
+                        .disabled(!pipeline.hasUnsavedChanges || aiBase != nil || ai.isRunning)
+                        .help(aiBase == nil ? "Keep the original and save the edits beside it, to change or undo later"
+                              : "An AI edit can't be kept as undoable settings; use Save Copy or Replace")
                 }
             }
             .padding(.horizontal, 4)
@@ -612,6 +624,11 @@ public struct DetailView: View {
             }
             let w = Int(crop.width * shown.size.width), h = Int(crop.height * shown.size.height)
             return "Drag across the image to crop · \(w) × \(h) selected"
+        }
+        if editMode == .ai {
+            if ai.isRunning { return "Editing on this Mac. The photo stays in memory." }
+            return aiBase == nil ? "Type what to change. The edit runs on this Mac."
+                : "AI edit shown · \(size). The sliders now adjust this picture."
         }
         return size.isEmpty ? "Edits preview live" : "Edits preview live · \(size)"
     }
@@ -773,7 +790,7 @@ public struct DetailView: View {
     }
 
     private func updateEditedImage() {
-        guard let sourceCG = originalCG else { return }
+        guard let sourceCG = editSourceCG else { return }
         guard isEditing else {
             editPreview.stop()
             editedImage = nil
@@ -784,7 +801,7 @@ public struct DetailView: View {
 
     /// Sets the sliders to suit the photo, worked out off the main thread.
     private func runAuto() {
-        guard let original = originalCG, !isAutoRunning else { return }
+        guard let original = editSourceCG, !isAutoRunning else { return }
         let current = pipeline.recipe
         isAutoRunning = true
         autoNote = nil
@@ -794,7 +811,7 @@ public struct DetailView: View {
             }.value
             isAutoRunning = false
             // The photo may have changed, or editing ended, while it worked.
-            guard isEditing, originalCG === original else { return }
+            guard isEditing, editSourceCG === original else { return }
             if let suggested, suggested != current {
                 pipeline.recipe = suggested
             } else {
@@ -803,7 +820,63 @@ public struct DetailView: View {
         }
     }
 
+    /// The size of the picture an AI edit would start from: what is on screen.
+    private var aiPhotoSize: CGSize? {
+        guard let cg = editSourceCG else { return nil }
+        var size = CGSize(width: cg.width, height: cg.height)
+        if pipeline.rotation % 180 != 0 { size = CGSize(width: size.height, height: size.width) }
+        if let crop = pipeline.cropRect { size = CGSize(width: size.width * crop.width, height: size.height * crop.height) }
+        return size
+    }
+
+    /// Changes the picture as the typed instruction asks, on this Mac. It
+    /// starts from what is on screen, so the sliders, look and crop so far
+    /// become part of the result and the sliders start again from zero.
+    private func runAIEdit() {
+        guard let base = editSourceCG, let photo = originalCG, !ai.isRunning else { return }
+        let instruction = ai.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !instruction.isEmpty else { return }
+        let recipe = pipeline.recipe, quality = ai.quality, session = ai
+        ai.isRunning = true
+        ai.problem = nil
+        ai.progress = nil
+        Task {
+            defer { ai.isRunning = false }
+            do {
+                var shown: CGImage? = base
+                if !recipe.isIdentity {
+                    shown = await Task.detached(priority: .userInitiated) {
+                        ImageEditingPipeline.render(recipe, source: base)
+                    }.value
+                }
+                guard let shown else { throw AIEditError.failed("the photo could not be read") }
+                let result = try await AIEditor.shared.edit(shown, instruction: instruction, quality: quality) { progress in
+                    Task { @MainActor in session.progress = progress }
+                }
+                // The photo may have changed, or editing ended, while it worked.
+                guard isEditing, originalCG === photo else { return }
+                aiBase = result
+                pipeline.recipe = EditRecipe()
+                updateEditedImage()
+            } catch AIEditError.cancelled {
+            } catch {
+                ai.problem = error.localizedDescription
+            }
+        }
+    }
+
+    /// Goes back to the photo as it was before any AI edit.
+    private func undoAIEdit() {
+        aiBase = nil
+        updateEditedImage()
+    }
+
     private func resetEditingState() {
+        if ai.isRunning { AIEditor.shared.cancel() }
+        // The model holds several gigabytes; give them back when editing ends.
+        if aiBase != nil || ai.isRunning { AIEditor.shared.unload() }
+        aiBase = nil
+        ai.reset()
         autoNote = nil
         isEditing = false
         editMode = .adjust
@@ -840,7 +913,7 @@ public struct DetailView: View {
     /// Writes the edits into the original; any saved edits are then part of it.
     private func saveImageReplace() async {
         guard let item = appState.selectedItem, let source = appState.mediaSource as? WritableMediaSource else { return }
-        guard let sourceCG = originalCG else { return }
+        guard let sourceCG = editSourceCG, let photo = originalCG else { return }
 
         let format = item.url.pathExtension.lowercased() == "png" ? "png" : "jpeg"
         let recipe = pipeline.recipe
@@ -854,7 +927,7 @@ public struct DetailView: View {
             }
             appState.invalidateThumbnail(for: item)
             // Another photo may be on screen by now.
-            guard originalCG === sourceCG else { return }
+            guard originalCG === photo else { return }
             if let baked = ImageEditingPipeline.render(recipe, source: sourceCG) {
                 originalCG = baked
                 originalImage = NSImage(cgImage: baked, size: .zero)
@@ -881,7 +954,7 @@ public struct DetailView: View {
 
     private func saveImageCopy() async {
         guard let item = appState.selectedItem, let source = appState.mediaSource as? WritableMediaSource else { return }
-        guard let sourceCG = originalCG else { return }
+        guard let sourceCG = editSourceCG else { return }
 
         let format = item.url.pathExtension.lowercased() == "png" ? "png" : "jpeg"
         let recipe = pipeline.recipe

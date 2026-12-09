@@ -33,6 +33,16 @@ public enum AppPaths {
     /// a look in the edit panel.
     public static let looksDir: URL = ensureDir(root.appendingPathComponent("looks", isDirectory: true))
 
+    /// `~/.imagethat/models` — optional AI models, downloaded only when the
+    /// user asks. Left out of backups: they are large and can be fetched again.
+    public static let modelsDir: URL = {
+        var url = ensureDir(root.appendingPathComponent("models", isDirectory: true))
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+        return url
+    }()
+
     private static func ensureDir(_ url: URL) -> URL {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

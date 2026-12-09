@@ -14,6 +14,10 @@ public struct PreferencesView: View {
                 .tabItem {
                     Label("Security", systemImage: "lock.shield")
                 }
+            AIModelsTab()
+                .tabItem {
+                    Label("AI Models", systemImage: "sparkles")
+                }
         }
         .frame(width: 600, height: 500)
         .background(Glass.lightCanvas)

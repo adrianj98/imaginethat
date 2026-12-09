@@ -231,3 +231,23 @@ extern char* GocryptfsEditAuto(uint8_t* src, int width, int height, int stride, 
 extern char* GocryptfsEditPresets(char* recipeJSON);
 
 #endif
+
+// --- Optional AI models ---
+// dir is the folder models are kept in. Nothing is fetched until
+// GocryptfsModelDownload is called.
+
+// The models this build knows and what is on disk for each, as JSON to free().
+// Makes no network request.
+extern char* GocryptfsModelsStatus(char* dir);
+// Fetch a model, resuming an earlier attempt; every file is checked against
+// its SHA-256. Blocks: poll GocryptfsJobProgress (bytes of the whole model)
+// and GocryptfsJobPhase (1 while a file is checked), cancel with
+// GocryptfsJobCancel. Returns 0, -7 cancelled, -20 not enough disk space,
+// -21 a file didn't match and was deleted, -22 the host no longer has it,
+// -23 unknown model, -5 any other failure.
+extern int GocryptfsModelDownload(int jobID, char* dir, char* id);
+// Delete everything kept for a model.
+extern int GocryptfsModelRemove(char* dir, char* id);
+// Path of an installed model's file by role ("diffusion", "llm", "vae"), to
+// free(); NULL when the model isn't installed.
+extern char* GocryptfsModelPath(char* dir, char* id, char* role);

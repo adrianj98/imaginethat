@@ -1,4 +1,4 @@
-.PHONY: build run golib clean app install icons test test-logic test-e2e test-fixtures golib-sync \
+.PHONY: build run golib sdlib clean app install icons test test-logic test-e2e test-fixtures golib-sync \
         core-test slow-video-test golib-test golib-linux golib-linux-test web-build web-all web-run web-test android-aar android-debug android-test
 
 BIN_DIR = $(shell swift build --show-bin-path)
@@ -35,11 +35,24 @@ app: build
 	install_name_tool -change libgocryptfs.dylib @executable_path/../Frameworks/libgocryptfs.dylib $(APP_BUNDLE)/Contents/MacOS/ImageThat
 	@if [ "$(SIGN_IDENTITY)" = "-" ]; then echo "note: signing ad hoc; the keychain will ask for your login password again after each rebuild (see SIGN_IDENTITY in the Makefile)"; fi
 	codesign --force --sign "$(SIGN_IDENTITY)" $(APP_BUNDLE)/Contents/Frameworks/libgocryptfs.dylib
+	@# AI editing is optional: the app includes it only if `make sdlib` was run.
+	@rm -f $(APP_BUNDLE)/Contents/Frameworks/libstable-diffusion.dylib
+	@if [ -f build/libstable-diffusion.dylib ]; then \
+		cp build/libstable-diffusion.dylib $(APP_BUNDLE)/Contents/Frameworks/ && \
+		codesign --force --sign "$(SIGN_IDENTITY)" $(APP_BUNDLE)/Contents/Frameworks/libstable-diffusion.dylib && \
+		echo "AI editing included"; \
+	else echo "note: AI editing not included (run 'make sdlib' first to include it)"; fi
 	codesign --force --sign "$(SIGN_IDENTITY)" $(APP_BUNDLE)/Contents/MacOS/ImageThat
 	mkdir -p $(APP_BUNDLE)/Contents/Resources
 	cp ImageThat/Resources/AppIcon.icns $(APP_BUNDLE)/Contents/Resources/
 	cp ImageThat/Resources/Info.plist $(APP_BUNDLE)/Contents/Info.plist
 	codesign --force --sign "$(SIGN_IDENTITY)" $(APP_BUNDLE)
+
+# Build stable-diffusion.cpp, which runs the optional AI photo edits, as
+# build/libstable-diffusion.dylib. Needs cmake and takes a while; nothing else
+# depends on it, and the app loads it only if it is there.
+sdlib:
+	Scripts/build-sdlib.sh
 
 # Build the app and install it to /Applications (see Scripts/install-mac.sh
 # for --user / --to / --open). Usage: make install [INSTALL_ARGS=--user]

@@ -5,6 +5,7 @@ enum EditMode: String, CaseIterable {
     case adjust = "Adjust"
     case looks = "Looks"
     case crop = "Crop"
+    case ai = "AI"
 }
 
 /// Crop aspect presets; `ratio(for:)` resolves "Original" from the image.
@@ -40,6 +41,14 @@ struct EditPanelView: View {
     var isAutoRunning = false
     /// Said under the Auto button, e.g. when there was nothing to correct.
     var autoNote: String? = nil
+    /// The AI tab: its state, the size of the picture an edit starts from,
+    /// whether an AI edit is on screen, and what its buttons do.
+    @ObservedObject var ai: AIEditSession
+    var aiPhotoSize: CGSize? = nil
+    var hasAIResult = false
+    var onAIEdit: () -> Void = {}
+    var onAICancel: () -> Void = {}
+    var onAIUndo: () -> Void = {}
     @State private var looks: [Look] = LookLibrary.shared.looks
     @State private var lookProblems: [String] = LookLibrary.shared.problems
 
@@ -49,6 +58,13 @@ struct EditPanelView: View {
             case .adjust: ScrollView { adjustSection.padding(.trailing, 4) }.scrollIndicators(.never)
             case .looks: looksSection
             case .crop: cropSection
+            case .ai:
+                ScrollView {
+                    AIEditSection(session: ai, models: .shared, photoSize: aiPhotoSize, hasResult: hasAIResult,
+                                  onEdit: onAIEdit, onCancel: onAICancel, onUndo: onAIUndo)
+                        .padding(.trailing, 4)
+                }
+                .scrollIndicators(.never)
             }
 
             Spacer(minLength: 0)

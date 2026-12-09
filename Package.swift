@@ -11,9 +11,17 @@ let package = Package(
             name: "CLibGocryptfs",
             path: "CLibGocryptfs"
         ),
+        // Loads stable-diffusion.cpp (the AI photo edits) at run time, if the
+        // app was packaged with it; see Scripts/build-sdlib.sh.
+        .target(
+            name: "CSDBridge",
+            path: "CSDBridge",
+            exclude: ["LICENSE-stable-diffusion.cpp.txt"],
+            publicHeadersPath: "include"
+        ),
         .target(
             name: "ImageThatCore",
-            dependencies: ["CLibGocryptfs"],
+            dependencies: ["CLibGocryptfs", "CSDBridge"],
             path: "ImageThat",
             exclude: ["BridgingHeader.h", "App/ImageThatApp.swift", "Resources/AppIcon.icns"],
             resources: [
