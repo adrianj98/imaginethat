@@ -17,6 +17,41 @@
 - **Step 3 is what most people picture, and the weakest fit**: 5 GB, about a minute per edit on a 16 GB Mac at 512 px, output near 1 megapixel instead of the photo's full resolution, and no realistic Android path today.
 - **Every model recommended here is Apache-2.0, MIT or BSD for both code and weights, and not gated**, so nothing changes if ImageThat is later sold or shared widely.
 
+## Update, later on 2026-12-08: the user's choice and a first-hand re-check
+
+**Choice.** The user picked **typed content edits** (step 3) to pursue first, and approved downloading trial models to this Mac. They also asked that the model list be re-researched directly, because it changes fast, and ruled out Docker as a runtime.
+
+**Runtime.** stable-diffusion.cpp is a native C/C++ library built with Metal: no Docker and no Python. A search of its source at today's commit found temp-folder use only in its video (ffmpeg) operations and a Metal debug trace, and its caches are in memory, which supports "the input photo stays in memory" for image edits.
+
+**Re-check method.** Instead of relying on summaries, I read (a) the list of edit-capable models in stable-diffusion.cpp's own docs at today's commit, since that is what can actually run in this runtime, (b) Hugging Face's API for each model's licence, gating, dates and file sizes, and (c) Hugging Face's trending and most-liked lists for image editing.
+
+Every instruction editor the runtime supports today:
+
+| Model | Released | Licence, gating | Edits natively? | Steps | Download at 4-bit or int8, all parts | Fits a 16 GB Mac? |
+|---|---|---|---|---|---|---|
+| **FLUX.2 klein 4B** | Jan 2026 | Apache-2.0, open | Yes | 4 | 5.0 GB | Yes |
+| **Mage-Flow-Edit-Turbo** (Microsoft, 4B) | Jul 2026 | MIT, open; see caution below | Yes | 4 | about 7.6 GB | Probably |
+| FLUX.3 Image Klein | Oct 2026 | Community licence, gated | Yes | 16 in the runtime's example | about 6.9 GB | Probably |
+| LongCat-Image-Edit (Turbo exists) | Dec 2025, Feb 2026 | Apache-2.0, open | Yes | not checked | about 9 GB | Tight |
+| MOSS-Image SFT + edit add-on | Oct 2026 | Apache-2.0; add-on by a community author | No, needs the add-on | 20 in the example | 10.3 GB | Tight: its text encoder alone is 5.4 GB |
+| Qwen-Image 2.1 | Sep 2026 | Research licence (not read first-hand) | Yes | 20 | large, 8B text encoder | No |
+| Fibo 2.0 Edit Turbo | Oct 2026 | Bria licence, gated | Yes | 4 | 16 GB before quantizing | No |
+| LLaDA-Image Turbo | Aug 2026 | Apache-2.0, open | Yes | 4 | over 17 GB | No |
+| Qwen-Image-Edit 2511 | Dec 2025 | Apache-2.0, open | Yes | 4 with Lightning | about 17 GB | Slow |
+| MiniMax-H3-Image, P-H3-Image | Oct to Nov 2026 | MiniMax community licence | Yes | not checked | over 60 GB unquantized | No |
+| Boogu Image Edit, Krea 2 (edit add-on), FLUX.1 Kontext | | not checked, or non-commercial | | 20 | | |
+
+What changed from the first pass:
+
+- **Mage-Flow-Edit-Turbo was missing and is the strongest rival to FLUX.2 klein**: same 4B size, 4 steps, MIT, and Microsoft's paper claims it matches or beats much larger editors. Its parts: edit model 4.16 GB (int8), Qwen3-VL 4B text and vision encoder about 3 GB at 4-bit, VAE 0.35 GB.
+- **Caution on Mage-Flow**: Microsoft's own Hugging Face pages for Mage-Flow now answer "401" and no longer appear in Microsoft's model list, while its GitHub repository (MIT, last pushed 2026-11-02) still links to them. The weights are available from the Comfy-Org repackaging (MIT) and community mirrors. The README also says the models are "released for research purposes only and are not intended for product or service deployment". The MIT licence permits use and re-hosting, but a model its maker has withdrawn could vanish from mirrors, so the app would need its own copy.
+- **MOSS-Image**: confirmed Apache-2.0 and open, but editing is an add-on from a community author with six versions in six weeks, and it needs a 9B text encoder. Secondary guides say its makers recommend 50 steps for the base model.
+- **FLUX.3 Image Klein** is not a 4-step model in this runtime's example (16 steps), on top of being gated.
+- **The FLUX.2 VAE file most guides point to is in a gated repository.** Ungated copies exist in the FLUX.2 klein 4B repository and in FLUX.2-small-decoder (both Apache-2.0).
+- Secondary "best model" articles disagree with each other (one says FLUX.3 has no open weights; Hugging Face shows it does), which is why this table uses the primary listings.
+
+**Trial files on this Mac** (8.1 GB in `~/.imagethat/models/_trial`, each checked against its published SHA-256): FLUX.2 klein 4B 4-bit, Qwen3 4B 4-bit, the two ungated FLUX.2 VAEs, Gemma 4 E2B 4-bit and its vision part. No model has been run yet.
+
 ## The three kinds of editing
 
 ### 1. Single-purpose tools

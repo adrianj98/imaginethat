@@ -968,3 +968,11 @@ Research only, asked for as "how we could download a llm to do image manipulatio
 - **AI results** are stored with the existing Save Copy or Replace; no new layer format.
 - **Not checked:** no model was downloaded or run, and nothing was timed: the Mac was at load 57. Speeds in the doc are vendors' or uploaders' figures. The doc lists what else is unverified.
 - **How:** four web research agents in parallel (generative editors, vision models and OS-provided ones, single-purpose models, download mechanics); no project or personal details were sent in searches.
+
+## 2026-12-08 — Local AI editing: the user's choice, trial downloads, first-hand re-check
+- **Choice:** the user picked typed content edits (generative) to pursue first, over my recommended colorize-first, and approved trial downloads. They asked for the model list to be re-researched directly because it changes fast, and ruled out Docker.
+- **Downloaded to `~/.imagethat/models/_trial` (8.1 GB, not in the repo):** FLUX.2 klein 4B 4-bit, Qwen3 4B 4-bit, two ungated FLUX.2 VAEs, Gemma 4 E2B 4-bit with its vision part. Each file was checked against the SHA-256 Hugging Face lists for a pinned commit. My first download script failed on top-level files (a trailing slash in the listing URL); fixed and rerun.
+- **Re-check, why:** the first pass came from research agents' summaries. I re-read the primary listings myself: stable-diffusion.cpp's docs at today's commit for what it can run, and Hugging Face's API for licence, gating and sizes. Result added to the research doc as an "Update" section.
+- **What it changed:** Mage-Flow-Edit-Turbo (Microsoft, 4B, MIT, 4 steps) was missing and is the closest rival to FLUX.2 klein, with the caution that Microsoft's own model pages now return 401. MOSS-Image edits only through a community add-on and needs a 9B text encoder. FLUX.3 Klein's example uses 16 steps.
+- **Runtime:** stable-diffusion.cpp built natively with Metal in the scratchpad (no Docker). A source search found no temp-file use for image edits.
+- **Not done:** no model has been run; the Mac was at load 136 with 12.7 GB swap used.
