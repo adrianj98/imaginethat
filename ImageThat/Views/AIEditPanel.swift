@@ -9,8 +9,11 @@ final class AIEditSession: ObservableObject {
     @Published var isRunning = false
     @Published var progress: AIEditor.Progress?
     @Published var problem: String?
+    /// The queue's id for the edit this panel is waiting for.
+    var jobID: UUID?
 
     func reset() {
+        jobID = nil
         instruction = ""
         isRunning = false
         progress = nil
@@ -26,7 +29,11 @@ struct AIEditSection: View {
     let photoSize: CGSize?
     /// An AI edit is on screen and can be undone.
     let hasResult: Bool
+    @ObservedObject var queue: AIEditQueue = .shared
+    /// Whether a result can be saved beside this photo without the user.
+    var canQueue = true
     let onEdit: () -> Void
+    var onQueue: () -> Void = {}
     let onCancel: () -> Void
     let onUndo: () -> Void
 
@@ -136,7 +143,8 @@ struct AIEditSection: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text(session.progress?.label ?? "Starting…").font(.system(size: 12))
+                        Text(session.progress?.label ?? (queue.hasWork ? "Waiting for the edits ahead…" : "Starting…"))
+                            .font(.system(size: 12))
                     }
                     Button("Stop", action: onCancel)
                         .buttonStyle(PillButtonStyle(dark: true, height: 32))
@@ -148,6 +156,14 @@ struct AIEditSection: View {
                 }
                 .buttonStyle(PillButtonStyle(kind: .prominent, dark: true, height: 36))
                 .disabled(trimmed.isEmpty || photoSize == nil)
+                Button(action: { if !trimmed.isEmpty { onQueue() } }) {
+                    Label("Add to Queue", systemImage: "text.badge.plus")
+                }
+                .buttonStyle(PillButtonStyle(dark: true, height: 32))
+                .frame(maxWidth: .infinity)
+                .disabled(trimmed.isEmpty || photoSize == nil || !canQueue)
+                .help(canQueue ? "Runs in the background and saves the result as a copy beside the photo, so you can go on to other photos"
+                      : "Copies can't be saved here")
                 if hasResult {
                     Button("Undo AI Edit", action: onUndo)
                         .buttonStyle(PillButtonStyle(dark: true, height: 32))
@@ -159,6 +175,70 @@ struct AIEditSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             note("It runs on this Mac and takes a minute or more. The result is a new picture: Save Copy keeps the original as it is.")
+            if queue.jobs.contains(where: \.saves) { queueList }
+        }
+    }
+
+    // MARK: - The queue
+
+    private var queueList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                SectionHeading(title: "Queue")
+                Spacer()
+                if queue.jobs.contains(where: { $0.saves && !$0.state.isActive }) {
+                    Button("Clear Finished") { queue.clear() }
+                        .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Glass.label)
+                }
+            }
+            ForEach(queue.jobs.filter(\.saves)) { job in
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: symbol(job.state)).frame(width: 14)
+                        .foregroundStyle(color(job.state)).font(.system(size: 11)).padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(job.title).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                        Text(job.instruction).font(.system(size: 11)).foregroundStyle(Glass.label).lineLimit(2)
+                        Text(status(job.state)).font(.system(size: 11)).foregroundStyle(color(job.state))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    Button {
+                        if job.state.isActive { queue.cancel(job.id) } else { queue.clear(job.id) }
+                    } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
+                        .buttonStyle(.plain).foregroundStyle(Glass.label)
+                        .help(job.state.isActive ? "Remove from the queue" : "Clear")
+                        .accessibilityLabel(job.state.isActive ? "Remove \(job.title) from the queue" : "Clear \(job.title)")
+                }
+            }
+            note("Each result is saved as a copy beside its photo. Quitting, or locking the vault, loses edits still waiting.")
+        }
+        .padding(.top, 4)
+    }
+
+    private func symbol(_ state: AIEditQueue.State) -> String {
+        switch state {
+        case .waiting: return "clock"
+        case .running: return "sparkles"
+        case .done: return "checkmark.circle.fill"
+        case .failed: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    private func color(_ state: AIEditQueue.State) -> Color {
+        switch state {
+        case .waiting: return Glass.label
+        case .running: return .white
+        case .done: return .green
+        case .failed: return .orange
+        }
+    }
+
+    private func status(_ state: AIEditQueue.State) -> String {
+        switch state {
+        case .waiting: return "Waiting"
+        case .running(let progress): return progress?.label ?? "Starting…"
+        case .done: return "Saved as a copy"
+        case .failed(let why): return why
         }
     }
 
@@ -242,12 +322,13 @@ struct AIModelsTab: View {
 @MainActor
 public enum AIEditPreview {
     /// The AI tab of the edit panel, with the models kept in `models`.
-    public static func panel(models: AIModelStore, instruction: String = "", hasResult: Bool = false) -> AnyView {
+    public static func panel(models: AIModelStore, instruction: String = "", hasResult: Bool = false,
+                             queue: AIEditQueue? = nil) -> AnyView {
         let session = AIEditSession()
         session.instruction = instruction
         return AnyView(
             AIEditSection(session: session, models: models, photoSize: CGSize(width: 4032, height: 3024),
-                          hasResult: hasResult, onEdit: {}, onCancel: {}, onUndo: {})
+                          hasResult: hasResult, queue: queue ?? .shared, onEdit: {}, onCancel: {}, onUndo: {})
                 .padding(16)
                 .frame(width: 284)
                 .foregroundStyle(.white)

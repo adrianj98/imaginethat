@@ -133,7 +133,8 @@ public struct DetailView: View {
                                       keepsEdits: recipeStore != nil,
                                       onAuto: runAuto, isAutoRunning: isAutoRunning, autoNote: autoNote,
                                       ai: ai, aiPhotoSize: aiPhotoSize, hasAIResult: aiBase != nil,
-                                      onAIEdit: runAIEdit, onAICancel: { AIEditor.shared.cancel() }, onAIUndo: undoAIEdit)
+                                      onAIEdit: runAIEdit, canQueueAI: appState.mediaSource is WritableMediaSource, onAIQueue: queueAIEdit,
+                                      onAICancel: { if let id = ai.jobID { AIEditQueue.shared.cancel(id) } }, onAIUndo: undoAIEdit)
                     } else if showInfo {
                         ItemInfoCard(item: item, dark: true,
                                      image: item.mediaType == .image ? sourceCGImage : nil,
@@ -837,30 +838,69 @@ public struct DetailView: View {
         let instruction = ai.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !instruction.isEmpty else { return }
         let recipe = pipeline.recipe, quality = ai.quality, session = ai
+        let id = UUID(), title = appState.selectedItem?.name ?? ""
+        ai.jobID = id
         ai.isRunning = true
         ai.problem = nil
         ai.progress = nil
         Task {
-            defer { ai.isRunning = false }
+            // A newer edit may have started by the time this one ends.
+            defer { if session.jobID == id { session.isRunning = false; session.jobID = nil } }
             do {
-                var shown: CGImage? = base
-                if !recipe.isIdentity {
-                    shown = await Task.detached(priority: .userInitiated) {
-                        ImageEditingPipeline.render(recipe, source: base)
-                    }.value
+                guard let shown = await Self.shown(recipe, of: base, quality) else {
+                    throw AIEditError.failed("the photo could not be read")
                 }
-                guard let shown else { throw AIEditError.failed("the photo could not be read") }
-                let result = try await AIEditor.shared.edit(shown, instruction: instruction, quality: quality) { progress in
-                    Task { @MainActor in session.progress = progress }
+                let result = try await AIEditQueue.shared.result(id: id, title: title, image: shown, instruction: instruction,
+                                                                 quality: quality) { progress in
+                    if session.jobID == id { session.progress = progress }
                 }
                 // The photo may have changed, or editing ended, while it worked.
-                guard isEditing, originalCG === photo else { return }
+                guard isEditing, originalCG === photo, session.jobID == id else { return }
                 aiBase = result
                 pipeline.recipe = EditRecipe()
                 updateEditedImage()
             } catch AIEditError.cancelled {
             } catch {
-                ai.problem = error.localizedDescription
+                if session.jobID == id { ai.problem = error.localizedDescription }
+            }
+        }
+    }
+
+    /// What is on screen, at the size the model works at.
+    private static func shown(_ recipe: EditRecipe, of base: CGImage, _ quality: AIEditor.Quality) async -> CGImage? {
+        await Task.detached(priority: .userInitiated) {
+            let shown = recipe.isIdentity ? base : ImageEditingPipeline.render(recipe, source: base)
+            return shown.map { AIEditor.prepared($0, quality: quality) }
+        }.value
+    }
+
+    /// Adds the typed edit to the queue and leaves it to finish by itself:
+    /// its result is saved as a copy beside the photo, wherever the viewer is
+    /// by then. The instruction is cleared for the next one.
+    private func queueAIEdit() {
+        guard let base = editSourceCG, let item = appState.selectedItem,
+              let source = appState.mediaSource as? WritableMediaSource else { return }
+        let instruction = ai.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !instruction.isEmpty else { return }
+        let recipe = pipeline.recipe, quality = ai.quality, appState = appState
+        let format = item.url.pathExtension.lowercased() == "png" ? "png" : "jpeg"
+        ai.instruction = ""
+        ai.problem = nil
+        Task {
+            guard let shown = await Self.shown(recipe, of: base, quality) else {
+                ai.problem = "The photo could not be read."
+                return
+            }
+            AIEditQueue.shared.add(title: item.name, image: shown, instruction: instruction, quality: quality) { result in
+                let original = try await source.originalData(for: item)
+                let data = await Task.detached(priority: .userInitiated) {
+                    ImageEditingPipeline.exportData(EditRecipe(), source: result, format: format, original: original)
+                }.value
+                guard !data.isEmpty else { throw MediaError.failedToLoadImage(item.name) }
+                // Its own name each time, so one result never replaces another.
+                let copy = try await source.saveImageCopy(data, for: item, suffix: AIEditQueue.copySuffix())
+                // Shown at once if that folder is still the one open.
+                if appState.mediaSource as AnyObject? === source as AnyObject { appState.insertMediaItem(copy, after: item) }
             }
         }
     }
@@ -872,9 +912,9 @@ public struct DetailView: View {
     }
 
     private func resetEditingState() {
-        if ai.isRunning { AIEditor.shared.cancel() }
-        // The model holds several gigabytes; give them back when editing ends.
-        if aiBase != nil || ai.isRunning { AIEditor.shared.unload() }
+        // Only this panel's own edit stops; queued ones carry on. The queue
+        // frees the model once it has been idle for a while.
+        if let id = ai.jobID { AIEditQueue.shared.cancel(id) }
         aiBase = nil
         ai.reset()
         autoNote = nil

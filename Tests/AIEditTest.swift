@@ -12,6 +12,101 @@ enum AIEditTest {
         sizes(check)
         pixels(check)
         await models(check)
+        await queue(check)
+    }
+
+    /// The queue, with a stand-in for the model: it waits a moment and
+    /// returns a picture one pixel wide per letter of the instruction.
+    @MainActor
+    static func queue(_ check: (String, Bool, String) -> Void) async {
+        final class Fake: @unchecked Sendable {
+            let lock = NSLock()
+            var order: [String] = [], running = 0, most = 0, stops = 0, unloads = 0, stopped = false
+            func with<T>(_ body: (Fake) -> T) -> T { lock.lock(); defer { lock.unlock() }; return body(self) }
+        }
+        let fake = Fake()
+        let queue = AIEditQueue(run: { image, instruction, _, progress in
+            fake.with { $0.order.append(instruction); $0.running += 1; $0.most = max($0.most, $0.running); $0.stopped = false }
+            defer { fake.with { $0.running -= 1 } }
+            progress(.init(stage: .editing, step: 1, steps: 4))
+            for _ in 0..<15 {
+                try await Task.sleep(for: .milliseconds(10))
+                if fake.with({ $0.stopped }) { throw AIEditError.cancelled }
+            }
+            if instruction == "fail" { throw AIEditError.failed("no") }
+            return EditRecipeTest.solid(width: instruction.count, height: 1, r: 1, g: 0, b: 0)!
+        }, stopRunning: { fake.with { $0.stops += 1; $0.stopped = true } },
+           unload: { fake.with { $0.unloads += 1 } }, idleSeconds: 0.2)
+        func settle() async {
+            for _ in 0..<300 where queue.hasWork { try? await Task.sleep(for: .milliseconds(10)) }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        let photo = EditRecipeTest.solid(width: 8, height: 8, r: 0, g: 0, b: 1)!
+
+        // Three in a row, the middle one fails, the last can't be saved.
+        var saved: [Int] = []
+        queue.add(title: "a.jpg", image: photo, instruction: "one", quality: .draft) { saved.append($0.width) }
+        queue.add(title: "b.jpg", image: photo, instruction: "fail", quality: .draft) { saved.append($0.width) }
+        struct Locked: LocalizedError { var errorDescription: String? { "the vault is locked" } }
+        queue.add(title: "c.jpg", image: photo, instruction: "three", quality: .draft) { _ in throw Locked() }
+        check("the first edit starts at once and the rest wait",
+              queue.jobs.map(\.state.isActive) == [true, true, true] && queue.jobs[1].state == .waiting, "\(queue.jobs.map(\.state))")
+        await settle()
+        check("edits run one at a time, in the order added", fake.most == 1 && fake.order == ["one", "fail", "three"],
+              "most \(fake.most), order \(fake.order)")
+        check("each result goes to its own save", saved == [3], "\(saved)")
+        check("the list says what happened to each",
+              queue.jobs.map(\.state) == [.done, .failed("The edit failed: no"), .failed("the vault is locked")], "\(queue.jobs.map(\.state))")
+        try? await Task.sleep(for: .milliseconds(350))
+        check("the model is freed once the queue has been idle", fake.unloads == 1, "\(fake.unloads)")
+        queue.clear()
+        check("finished edits can be cleared", queue.jobs.isEmpty, "")
+
+        // Cancelling: a waiting one leaves quietly, the running one is stopped.
+        fake.with { $0.order = [] }
+        saved = []
+        let first = queue.add(title: "a.jpg", image: photo, instruction: "first", quality: .draft) { saved.append($0.width) }
+        let second = queue.add(title: "b.jpg", image: photo, instruction: "second", quality: .draft) { saved.append($0.width) }
+        queue.add(title: "c.jpg", image: photo, instruction: "third!", quality: .draft) { saved.append($0.width) }
+        queue.cancel(second)
+        check("a waiting edit can be taken out", queue.jobs.map(\.title) == ["a.jpg", "c.jpg"] && fake.stops == 0, "")
+        try? await Task.sleep(for: .milliseconds(40))
+        queue.cancel(first)
+        await settle()
+        check("stopping the running edit lets the next one run", fake.stops == 1 && fake.order == ["first", "third!"] && saved == [6],
+              "stops \(fake.stops), order \(fake.order), saved \(saved)")
+        check("a stopped edit leaves no entry", queue.jobs.map(\.title) == ["c.jpg"], "\(queue.jobs.map(\.title))")
+        queue.clear()
+
+        // The editor's own edit waits its turn behind a queued one.
+        var steps = 0
+        queue.add(title: "a.jpg", image: photo, instruction: "queued", quality: .draft) { saved.append($0.width) }
+        let shown = try? await queue.result(title: "b.jpg", image: photo, instruction: "shown now", quality: .draft) { _ in steps += 1 }
+        try? await Task.sleep(for: .milliseconds(30))
+        check("the editor's edit runs after the ones ahead and returns its picture",
+              shown?.width == 9 && fake.order.suffix(2) == ["queued", "shown now"], "\(String(describing: shown?.width)) \(fake.order)")
+        check("it reports progress and leaves the list when done", steps >= 1 && queue.jobs.map(\.title) == ["a.jpg"],
+              "steps \(steps), \(queue.jobs.map(\.title))")
+
+        // Cancelled while waiting, it throws rather than hang.
+        queue.add(title: "a.jpg", image: photo, instruction: "ahead", quality: .draft) { _ in }
+        let id = UUID()
+        let waiting = Task { try await queue.result(id: id, title: "b.jpg", image: photo, instruction: "never", quality: .draft) }
+        try? await Task.sleep(for: .milliseconds(20))
+        queue.cancel(id)
+        var outcome = "returned"
+        do { _ = try await waiting.value } catch AIEditError.cancelled { outcome = "cancelled" } catch { outcome = "\(error)" }
+        check("the editor's edit can be cancelled while it waits", outcome == "cancelled" && !fake.order.contains("never"), outcome)
+        queue.cancelAll()
+        await settle()
+        check("cancelling everything empties the queue", !queue.hasWork, "\(queue.jobs.map(\.state))")
+
+        let big = EditRecipeTest.solid(width: 4000, height: 3000, r: 0.5, g: 0.5, b: 0.5)!
+        let small = AIEditor.prepared(big, quality: .draft)
+        check("a waiting photo is kept at the working size", small.width * small.height <= 510_000 && small.width > 700, "\(small.width)x\(small.height)")
+        check("a small photo is kept as it is", AIEditor.prepared(photo, quality: .draft) === photo, "")
+        let a = AIEditQueue.copySuffix(at: Date(timeIntervalSince1970: 0)), b = AIEditQueue.copySuffix(at: Date(timeIntervalSince1970: 1))
+        check("saved copies get their own names", a.hasPrefix("-ai-") && a.count == 19 && a != b, "\(a) \(b)")
     }
 
     static func sizes(_ check: (String, Bool, String) -> Void) {
@@ -203,5 +298,20 @@ enum AIEditTest {
         save(AIEditPreview.panel(models: installed, instruction: "make the sky a pink sunset"), "ai-ready", dark: true)
         save(AIEditPreview.panel(models: installed, instruction: "make the sky a pink sunset", hasResult: true), "ai-result", dark: true)
         save(AIEditPreview.settings(), "ai-settings", dark: false)
+        let queue = AIEditQueue(run: { image, instruction, _, progress in
+            if instruction.hasPrefix("remove") { throw AIEditError.failed("the vault is locked") }
+            if instruction.hasPrefix("make it snow") {
+                progress(.init(stage: .editing, step: 1, steps: 4))
+                try await Task.sleep(for: .seconds(60))
+            }
+            return image
+        }, stopRunning: {}, unload: {})
+        let photo = EditRecipeTest.solid(width: 8, height: 8, r: 0, g: 0, b: 1)!
+        queue.add(title: "IMG_2041.jpg", image: photo, instruction: "make the sky a pink sunset", quality: .standard) { _ in }
+        queue.add(title: "IMG_2042.jpg", image: photo, instruction: "remove the car", quality: .standard) { _ in }
+        queue.add(title: "beach-holiday-long-name-2026.png", image: photo, instruction: "make it snow", quality: .standard) { _ in }
+        queue.add(title: "IMG_2050.jpg", image: photo, instruction: "turn the jacket red", quality: .standard) { _ in }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        save(AIEditPreview.panel(models: installed, queue: queue), "ai-queue", dark: true)
     }
 }

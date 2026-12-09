@@ -38,6 +38,12 @@ public final class AIEditor: @unchecked Sendable {
         public let step: Int
         public let steps: Int
 
+        public init(stage: Stage, step: Int, steps: Int) {
+            self.stage = stage
+            self.step = step
+            self.steps = steps
+        }
+
         public var label: String {
             switch stage {
             case .loading: return "Loading the model…"
@@ -102,6 +108,19 @@ public final class AIEditor: @unchecked Sendable {
     public static func resultSize(for size: CGSize, maxPixels: Double) -> (width: Int, height: Int) {
         let scale = min(1, (maxPixels / max(Double(size.width * size.height), 1)).squareRoot())
         return (max(1, Int((Double(size.width) * scale).rounded())), max(1, Int((Double(size.height) * scale).rounded())))
+    }
+
+    /// `image` no larger than an edit at `quality` would return, so that a
+    /// photo waiting its turn in the queue holds little memory.
+    public static func prepared(_ image: CGImage, quality: Quality) -> CGImage {
+        let size = resultSize(for: CGSize(width: image.width, height: image.height), maxPixels: quality.pixels)
+        guard size.width < image.width,
+              let ctx = CGContext(data: nil, width: size.width, height: size.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: size.width, height: size.height))
+        return ctx.makeImage() ?? image
     }
 
     // MARK: - Editing

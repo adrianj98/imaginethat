@@ -47,6 +47,8 @@ struct EditPanelView: View {
     var aiPhotoSize: CGSize? = nil
     var hasAIResult = false
     var onAIEdit: () -> Void = {}
+    var canQueueAI = true
+    var onAIQueue: () -> Void = {}
     var onAICancel: () -> Void = {}
     var onAIUndo: () -> Void = {}
     @State private var looks: [Look] = LookLibrary.shared.looks
@@ -61,7 +63,7 @@ struct EditPanelView: View {
             case .ai:
                 ScrollView {
                     AIEditSection(session: ai, models: .shared, photoSize: aiPhotoSize, hasResult: hasAIResult,
-                                  onEdit: onAIEdit, onCancel: onAICancel, onUndo: onAIUndo)
+                                  canQueue: canQueueAI, onEdit: onAIEdit, onQueue: onAIQueue, onCancel: onAICancel, onUndo: onAIUndo)
                         .padding(.trailing, 4)
                 }
                 .scrollIndicators(.never)
