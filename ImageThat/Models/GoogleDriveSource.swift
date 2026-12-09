@@ -116,6 +116,10 @@ public final class GoogleDriveSource: WritableMediaSource, @unchecked Sendable {
 
     // MARK: - WritableMediaSource
 
+    public func originalData(for item: MediaItem) async throws -> Data {
+        try await service.downloadData(fileId: extractFileId(from: item))
+    }
+
     public func saveImage(_ imageData: Data, for item: MediaItem) async throws {
         let fileId = try extractFileId(from: item)
         let mime = mimeTypeForName(item.name)

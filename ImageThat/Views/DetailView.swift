@@ -724,6 +724,8 @@ public struct DetailView: View {
         if cg == nil, let tiffData = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiffData) {
             cg = bitmap.cgImage
         }
+        // Editing works on these pixels, so they have to be the right way up.
+        if let raw = cg { cg = MediaClipboard.upright(image, cgImage: raw) ?? raw }
         originalImage = image
         originalCG = cg
         currentImage = image
@@ -825,6 +827,8 @@ public struct DetailView: View {
         let recipe = pipeline.recipe
         do {
             try await store.saveEditRecipe(recipe, for: item)
+            appState.invalidateThumbnail(for: item)
+            guard appState.selectedItem?.url == item.url else { return }
             savedRecipe = recipe.isIdentity ? nil : recipe
             resetEditingState()
             await showEdits(savedRecipe)
@@ -840,15 +844,17 @@ public struct DetailView: View {
 
         let format = item.url.pathExtension.lowercased() == "png" ? "png" : "jpeg"
         let recipe = pipeline.recipe
-        let imageData = pipeline.exportData(source: sourceCG, format: format)
 
         do {
+            let imageData = try await export(recipe, sourceCG, format, item, source)
             try await source.saveImage(imageData, for: item)
             // The edits are in the pixels now; a recipe would apply them twice.
             if let store = appState.mediaSource as? EditRecipeStore {
                 try await store.saveEditRecipe(nil, for: item)
             }
             appState.invalidateThumbnail(for: item)
+            // Another photo may be on screen by now.
+            guard originalCG === sourceCG else { return }
             if let baked = ImageEditingPipeline.render(recipe, source: sourceCG) {
                 originalCG = baked
                 originalImage = NSImage(cgImage: baked, size: .zero)
@@ -861,14 +867,27 @@ public struct DetailView: View {
         }
     }
 
+    /// The edited photo's file, made off the main thread. It fails rather than
+    /// leave out the original's date and place.
+    private func export(_ recipe: EditRecipe, _ cg: CGImage, _ format: String,
+                        _ item: MediaItem, _ source: any WritableMediaSource) async throws -> Data {
+        let original = try await source.originalData(for: item)
+        let data = await Task.detached(priority: .userInitiated) {
+            ImageEditingPipeline.exportData(recipe, source: cg, format: format, original: original)
+        }.value
+        guard !data.isEmpty else { throw MediaError.failedToLoadImage(item.name) }
+        return data
+    }
+
     private func saveImageCopy() async {
         guard let item = appState.selectedItem, let source = appState.mediaSource as? WritableMediaSource else { return }
         guard let sourceCG = originalCG else { return }
 
         let format = item.url.pathExtension.lowercased() == "png" ? "png" : "jpeg"
-        let imageData = pipeline.exportData(source: sourceCG, format: format)
+        let recipe = pipeline.recipe
 
         do {
+            let imageData = try await export(recipe, sourceCG, format, item, source)
             let newItem = try await source.saveImageCopy(imageData, for: item, suffix: "-edited")
             appState.insertMediaItem(newItem, after: item)
             resetEditingState()

@@ -16,6 +16,8 @@ import (
 	"golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
+
+	"github.com/adrianm/imagethat/core/edit"
 )
 
 func init() {
@@ -65,8 +67,16 @@ func Make(src []byte, maxEdge int) ([]byte, error) {
 	// the first thing a user sees, and the cache means each is scaled once.
 	draw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
 
+	out := image.Image(dst)
+	if turn := edit.Orientation(src); turn != 0 {
+		r := edit.NewRecipe()
+		r.Rotation = turn
+		// A photo with an orientation is a JPEG, which has no alpha.
+		out = edit.Render(&image.NRGBA{Pix: dst.Pix, Stride: dst.Stride, Rect: dst.Rect}, r, edit.Options{})
+	}
+
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: Quality}); err != nil {
+	if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: Quality}); err != nil {
 		return nil, fmt.Errorf("encode: %w", err)
 	}
 	return buf.Bytes(), nil

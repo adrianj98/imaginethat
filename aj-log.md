@@ -1014,3 +1014,10 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Speed (M3, load about 41):** 2048 px preview, Go median 59 ms vs Core Image 15; 24 MP, 180 vs 101. Slower per frame, but off the main thread and on a smaller picture.
 - **Auto on Kodak, Go vs Apple's:** untouched 18 kept / 3 changed a lot (was 15/4); dark 22 better, 0 worse (same); bright 3 worse (was 6); casts still not fixed, by design. 0.01 s a photo (was 0.7).
 - **Checked:** `make test-logic` 199/0, `make golib-test` 76/0, `go test ./edit`; before/after sheets looked at. **Not checked:** the sliders by hand in the app.
+
+## 2026-12-08 — Mac editing: photo details kept, edited thumbnails, faster Go rendering
+- **Why:** the user asked to finish what the Go conversion left undone.
+- **Date, place and camera:** Replace and Save Copy on the Mac dropped them, for good in Replace's case. The export now carries them over from the original file (`originalData` on each source), marked upright, and fails rather than lose them. It also runs off the main thread.
+- **Thumbnails:** the Mac grid draws a photo's saved edits over the cached original preview, and redraws after Save or Replace. Go-made previews are turned upright (`edit.Orientation`); the cache key changed so old sideways ones aren't used.
+- **Speed:** the colour table's slow powers are worked out per channel (3×65, not 65³), and photos without sharpening or vignette take a shorter path.
+- **Checked:** `go vet`, `make build`. The test suites were not run, at the user's request; speed not measured.

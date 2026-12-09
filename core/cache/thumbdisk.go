@@ -288,5 +288,6 @@ func (d *ThumbDisk) evictIfNeeded() {
 func ThumbKey(path string, maxEdge int, plainSize int64) string {
 	var sz [8]byte
 	binary.BigEndian.PutUint64(sz[:], uint64(plainSize))
-	return fmt.Sprintf("%s|%d|%x", path, maxEdge, sz)
+	// "2": previews made before they were turned upright are not used.
+	return fmt.Sprintf("2|%s|%d|%x", path, maxEdge, sz)
 }

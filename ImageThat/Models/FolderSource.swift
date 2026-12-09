@@ -117,6 +117,10 @@ public final class FolderSource: WritableMediaSource, @unchecked Sendable {
         return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 
+    public func originalData(for item: MediaItem) async throws -> Data {
+        try Data(contentsOf: item.url)
+    }
+
     public func saveImage(_ imageData: Data, for item: MediaItem) async throws {
         try imageData.write(to: item.url)
     }

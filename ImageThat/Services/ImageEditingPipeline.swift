@@ -1,5 +1,7 @@
 import AppKit
 import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 import Combine
 
 public final class ImageEditingPipeline: NSObject, ObservableObject {
@@ -54,11 +56,6 @@ public final class ImageEditingPipeline: NSObject, ObservableObject {
         recipe = savedRecipe
     }
 
-    /// Export rendered image as PNG or JPEG bytes.
-    func exportData(source: CGImage, format: String = "jpeg") -> Data {
-        Self.exportData(recipe, source: source, format: format)
-    }
-
     /// Reset all edits to defaults (an unedited photo, not the saved edits).
     func reset() {
         recipe = EditRecipe()
@@ -78,12 +75,34 @@ public final class ImageEditingPipeline: NSObject, ObservableObject {
         EditPixels(source)?.render(recipe, includeCrop: includeCrop, looks: looks)
     }
 
-    public static func exportData(_ recipe: EditRecipe, source: CGImage, format: String) -> Data {
+    /// The edited photo as a JPEG or PNG file, with the date, place and camera
+    /// recorded in `original`, the photo's own file. Empty if it fails.
+    public static func exportData(_ recipe: EditRecipe, source: CGImage, format: String, original: Data? = nil) -> Data {
         guard let cg = render(recipe, source: source) else { return Data() }
-        let bitmap = NSBitmapImageRep(cgImage: cg)
-        if format.lowercased() == "png" {
-            return bitmap.representation(using: .png, properties: [:]) ?? Data()
+        let type = format.lowercased() == "png" ? UTType.png : UTType.jpeg
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil) else { return Data() }
+        var properties = original.map { details(of: $0) } ?? [:]
+        properties[kCGImageDestinationLossyCompressionQuality] = 0.92
+        CGImageDestinationAddImage(dest, cg, properties as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? out as Data : Data()
+    }
+
+    /// What a photo's file records about it, less what editing makes untrue:
+    /// the pixels are upright and may be a different size.
+    private static func details(of file: Data) -> [CFString: Any] {
+        guard let source = CGImageSourceCreateWithData(file as CFData, nil),
+              let all = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return [:] }
+        var kept: [CFString: Any] = [kCGImagePropertyOrientation: 1]
+        for key in [kCGImagePropertyExifDictionary, kCGImagePropertyExifAuxDictionary, kCGImagePropertyGPSDictionary,
+                    kCGImagePropertyTIFFDictionary, kCGImagePropertyIPTCDictionary] {
+            guard var part = all[key] as? [CFString: Any] else { continue }
+            part[kCGImagePropertyExifPixelXDimension] = nil
+            part[kCGImagePropertyExifPixelYDimension] = nil
+            part[kCGImagePropertyExifColorSpace] = nil
+            if key == kCGImagePropertyTIFFDictionary { part[kCGImagePropertyTIFFOrientation] = 1 }
+            kept[key] = part
         }
-        return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.92]) ?? Data()
+        return kept
     }
 }

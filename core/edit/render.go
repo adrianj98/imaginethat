@@ -45,6 +45,11 @@ func Render(src *image.NRGBA, r Recipe, opt Options) *image.NRGBA {
 		return dst
 	}
 
+	if r.Sharpness == 0 && r.Vignette == 0 {
+		renderColor(dst, src, g, table)
+		return dst
+	}
+
 	sharpness := float32(r.Sharpness)
 	vignette := float32(r.Vignette)
 	cx, cy := float32(w-1)/2, float32(h-1)/2
@@ -103,6 +108,56 @@ func Render(src *image.NRGBA, r Recipe, opt Options) *image.NRGBA {
 		}
 	})
 	return dst
+}
+
+// renderColor is Render for a recipe with no sharpening or vignette, the usual
+// case and the one to keep fast: Cube.at, with the cell and fraction of each
+// 8-bit value looked up.
+func renderColor(dst, src *image.NRGBA, g geometry, table *Cube) {
+	n := table.size
+	var cell [256]int32
+	var frac [256]float32
+	for v := range 256 {
+		f := float32(v) / 255 * float32(n-1)
+		cell[v] = int32(min(int(f), n-2))
+		frac[v] = f - float32(cell[v])
+	}
+	entries := table.entries
+	parallel(g.in.Dy(), func(from, to int) {
+		for y := g.in.Min.Y + from; y < g.in.Min.Y+to; y++ {
+			d, step := g.target(dst, y)
+			s := src.Pix[y*src.Stride+g.in.Min.X*4 : y*src.Stride+g.in.Max.X*4]
+			for ; len(s) >= 4; s = s[4:] {
+				r, gr, b := s[0], s[1], s[2]
+				base := (int(cell[b])*n+int(cell[gr]))*n + int(cell[r])
+				d1, d2, d3 := 1, n, n*n
+				w1, w2, w3 := frac[r], frac[gr], frac[b]
+				if w1 < w2 {
+					w1, w2, d1, d2 = w2, w1, d2, d1
+				}
+				if w2 < w3 {
+					w2, w3, d2, d3 = w3, w2, d3, d2
+				}
+				if w1 < w2 {
+					w1, w2, d1, d2 = w2, w1, d2, d1
+				}
+				e0, e1 := &entries[base], &entries[base+d1]
+				e2, e3 := &entries[base+d1+d2], &entries[base+d1+d2+d3]
+				k0, k1, k2, k3 := (1-w1)*255, (w1-w2)*255, (w2-w3)*255, w3*255
+				q := dst.Pix[d : d+4 : d+4]
+				q[0] = toByte(e0[0]*k0 + e1[0]*k1 + e2[0]*k2 + e3[0]*k3)
+				q[1] = toByte(e0[1]*k0 + e1[1]*k1 + e2[1]*k2 + e3[1]*k3)
+				q[2] = toByte(e0[2]*k0 + e1[2]*k1 + e2[2]*k2 + e3[2]*k3)
+				q[3] = s[3]
+				d += step
+			}
+		}
+	})
+}
+
+// toByte rounds 0…255, limiting what lies outside.
+func toByte(v float32) uint8 {
+	return uint8(min(max(int32(v+0.5), 0), 255))
 }
 
 // geometry is where the photo's pixels go once rotated and cropped.

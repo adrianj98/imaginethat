@@ -63,22 +63,40 @@ func (r Recipe) changesColor(look *Cube) bool {
 // colorFunc is the recipe's light and colour steps as one function of an sRGB
 // colour. The result may lie outside 0…1. The order is part of the format.
 func (r Recipe) colorFunc(look *Cube) func(rgb) rgb {
+	light, rest := r.lightFunc(), r.restFunc(look)
+	return func(c rgb) rgb {
+		if light != nil {
+			for i := range c {
+				c[i] = light(i, c[i])
+			}
+		}
+		return rest(c)
+	}
+}
+
+// lightFunc is exposure and white balance, which treat each channel on its
+// own; nil when they change nothing.
+func (r Recipe) lightFunc() func(channel int, v float32) float32 {
+	if r.Exposure == 0 && r.Warmth == 0 && r.Tint == 0 {
+		return nil
+	}
 	// Exposure and white balance are gains on linear light, as in a camera.
 	// White balance keeps a grey's luminance.
 	gain := [3]float64{math.Exp2(0.4 * r.Warmth), math.Exp2(-0.6 * r.Tint), math.Exp2(-0.4 * r.Warmth)}
 	norm := math.Exp2(r.Exposure) / (0.2126*gain[0] + 0.7152*gain[1] + 0.0722*gain[2])
-	linear := r.Exposure != 0 || r.Warmth != 0 || r.Tint != 0
+	return func(i int, v float32) float32 {
+		return float32(fromLinear(toLinear(float64(v)) * gain[i] * norm))
+	}
+}
+
+// restFunc is every colour step after lightFunc.
+func (r Recipe) restFunc(look *Cube) func(rgb) rgb {
 	curve := newToneCurve(r.Shadows, r.Highlights)
 	toned := r.Shadows != 0 || r.Highlights != 0
 	contrast, brightness := float32(r.Contrast), float32(r.Brightness)
 	saturation, vibrance, amount := float32(r.Saturation), float32(r.Vibrance), float32(r.LookAmount)
 
 	return func(c rgb) rgb {
-		if linear {
-			for i := range c {
-				c[i] = float32(fromLinear(toLinear(float64(c[i])) * gain[i] * norm))
-			}
-		}
 		if y := float64(luma(c)); toned && y > 0 {
 			// Scaling the pixel, rather than each channel, keeps its hue.
 			k := float32(curve.at(y) / y)
@@ -119,5 +137,30 @@ func (r Recipe) colorFunc(look *Cube) func(rgb) rgb {
 // pixel however many sliders moved. Its entries aren't clamped: clamping after
 // the lookup keeps the edge of blown highlights sharp.
 func (r Recipe) bake(look *Cube) *Cube {
-	return generateCube(65, r.colorFunc(look))
+	const size = 65
+	// The slow part (powers) is per channel, so it needs 3×65 values, not 65³.
+	var axis [3][size]float32
+	light := r.lightFunc()
+	for ch := range axis {
+		for i := range size {
+			axis[ch][i] = float32(i) / (size - 1)
+			if light != nil {
+				axis[ch][i] = light(ch, axis[ch][i])
+			}
+		}
+	}
+	rest := r.restFunc(look)
+	c := &Cube{size: size, entries: make([]rgb, size*size*size)}
+	parallel(size, func(from, to int) {
+		for b := from; b < to; b++ {
+			i := b * size * size
+			for g := range size {
+				for r := range size {
+					c.entries[i] = rest(rgb{axis[0][r], axis[1][g], axis[2][b]})
+					i++
+				}
+			}
+		}
+	})
+	return c
 }

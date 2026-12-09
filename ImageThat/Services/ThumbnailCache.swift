@@ -15,6 +15,10 @@ public final class ThumbnailCache: @unchecked Sendable {
         cache.setObject(image, forKey: id.uuidString as NSString)
     }
 
+    public func remove(for id: UUID) {
+        cache.removeObject(forKey: id.uuidString as NSString)
+    }
+
     public func clear() {
         cache.removeAllObjects()
     }
