@@ -1,5 +1,12 @@
 # aj-log
 
+## 2026-12-08 — Mac viewer: a playing video is no longer black
+After the fix below, the user still saw black: the video was playing (0:08, 60 s buffered) with no picture.
+- **Cause:** the viewer kept one `AVPlayerLayer` and handed it each new player. The layer then often never became ready to display, though the player ran. Videos with a sound track hit it nearly every time.
+- **VideoPlayerView.swift:** the picture view's identity is now its player (`.id(ObjectIdentifier(player))`), so each video gets a new layer.
+- **Tests/NextVideoTest.swift:** steps through 4 local videos with sound and checks the layer is ready to display. Before: 3 of 4 black (2 runs of 2); after: none.
+- **Checked:** `make test-logic` 194/0.
+
 ## 2026-12-08 — Mac viewer: the next video no longer stays black
 User reported: "sometimes when moving to the next video it is black" (server vault, video to video, black and silent, every few videos).
 - **Cause:** the viewer never let go of the video it left. Each old player and its item stayed alive, and the item's `EncryptedResourceLoader` only stops reading when it is freed, so every video left behind kept downloading to its end. After a couple of them the link had nothing left for the video on screen.

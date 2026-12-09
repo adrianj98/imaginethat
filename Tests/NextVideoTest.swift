@@ -21,6 +21,8 @@ enum NextVideoTest {
             print("  SKIP: needs ffmpeg")
             return
         }
+        _ = NSApplication.shared
+        await pictures(ffmpeg: ffmpeg, check: check)
         let link: SlowLink
         do {
             if !FileManager.default.fileExists(atPath: video.path) {
@@ -41,7 +43,6 @@ enum NextVideoTest {
         let appState = AppState()
         appState.mediaSource = source
         appState.mediaItems = (try? await source.listMedia()) ?? []
-        _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1000, height: 700),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -77,6 +78,55 @@ enum NextVideoTest {
         check("next video: a video left behind stops downloading", leftRunning.isEmpty, leftRunning.joined(separator: "; "))
         let freed = await SlowVideoTest.waitUntil(5) { source.alive <= 1 }
         check("next video: players left behind are freed", freed, "\(source.alive) alive")
+    }
+
+    /// Videos of different sizes with a sound track (which made the bug show
+    /// nearly every time), off the local disk: each must be drawn.
+    /// Time can advance with nothing on screen, so this asks the picture layer.
+    @MainActor
+    static func pictures(ffmpeg: String, check: (String, Bool, String) -> Void) async {
+        let dir = URL(fileURLWithPath: "/tmp/imagethat-test-next-video-sizes")
+        do {
+            try? FileManager.default.removeItem(at: dir)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            for (i, size) in ["1920x1080", "3840x2160", "640x360", "720x1280"].enumerated() {
+                try SlowVideoTest.exec(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y",
+                                                "-f", "lavfi", "-i", "testsrc2=size=\(size):rate=30:duration=10",
+                                                "-f", "lavfi", "-i", "anullsrc", "-shortest", "-c:a", "aac",
+                                                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                                                dir.appendingPathComponent("\(i).mp4").path])
+            }
+        } catch {
+            check("next video: sizes fixture", false, "\(error)")
+            return
+        }
+        let source = FolderSource(rootURL: dir)
+        let appState = AppState()
+        appState.mediaSource = source
+        appState.mediaItems = (try? await source.listMedia()) ?? []
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1000, height: 700),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: DetailView().environmentObject(appState))
+        window.contentView = host
+        window.orderFrontRegardless() // nothing is drawn in a covered window
+        defer { window.contentView = nil; window.close() }
+        appState.enterDetail(at: 0)
+
+        var black: [String] = []
+        for (i, item) in appState.mediaItems.enumerated() {
+            let drawn = await SlowVideoTest.waitUntil(4) {
+                guard let layer = find(PlayerLayerView.self, in: host)?.layer?.sublayers?.first as? AVPlayerLayer,
+                      (layer.player?.currentItem?.asset as? AVURLAsset)?.url.lastPathComponent == item.name,
+                      let t = layer.player?.currentTime().seconds else { return false }
+                // Past the moment the flag may still be the last video's.
+                return t > 1 && layer.isReadyForDisplay
+            }
+            if !drawn { black.append(item.name) }
+            if i + 1 < appState.mediaItems.count { appState.navigateNext() }
+        }
+        check("next video: every next video has a picture", appState.mediaItems.count == 4 && black.isEmpty,
+              "black: \(black) of \(appState.mediaItems.count)")
     }
 
     @MainActor

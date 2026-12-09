@@ -44,6 +44,9 @@ public struct VideoPlayerView: View {
                     // Not hit-testable, so pinch, drag, double-click and
                     // scroll reach the viewer's stage behind it.
                     VideoPlayerRepresentable(player: player, zoomScale: zoomScale, zoomOffset: zoomOffset)
+                        // A new layer for each player: one handed a second
+                        // player plays it but may never draw its picture.
+                        .id(ObjectIdentifier(player))
                         .allowsHitTesting(false)
 
                     // Mouse tracking overlay for more reliable detection
