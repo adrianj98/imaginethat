@@ -1030,3 +1030,8 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Android, over 24 MP:** exported at full size, read in bands (`PhotoEditor.ofLarge`); refused only when free memory is short.
 - **Android crop and zoom:** drag corners, edges or the whole crop; pinch, double-tap and drag to zoom while adjusting.
 - **Checked:** `make build`, `make android-aar`, `make android-debug`. No test suites run, at the user's request.
+
+## 2026-12-08 — Release v0.8.0
+- **Why:** the user tried the new editing, said it looks good, and asked to push and release.
+- **What:** Go photo editing on Mac and Android, colour-correction presets, the Android editor work and the black-video fix. Pushed `main`, then tag `v0.8.0` (Android APK and web server; the Mac app isn't part of releases).
+- **Emulator (pixel6):** preset, crop by a corner and Save worked; no crashes.
