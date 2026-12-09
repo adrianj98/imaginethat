@@ -991,3 +991,12 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Over 24 MP:** Save works; a copy or Replace is refused rather than quietly shrunk.
 - **Checked:** Go tests and a 10 s Exif fuzz; `make android-test`; on the pixel6atd emulator `EditFlowTest` 5/5, and with BrowserFlowTest and NoPlaintextOnDiskTest 22/25. The three failures (two fullscreen-bar tests, video frame copy) fail the same without these changes. `BrowserViewModelTest` now expects the edits file in deletes and moves.
 - **Not checked:** a real phone; HEIC; speed (3 MP render 325 ms on the emulator with the Mac at load 40); Go Auto on the Kodak photos.
+
+## 2026-12-08 — Mac editing moved to the Go engine
+- **Why:** the user asked to do editing in Go instead of Apple's libraries, so the Mac and Android render the same.
+- **What:** `gocryptfs-lib/edit.go` (GocryptfsEditRender, GocryptfsEditAuto) and `ImageThat/Services/EditPixels.swift`. The Core Image renderer and `AutoEnhance.swift` (Apple's Auto) are gone; Auto is `core/edit/auto.go`. `.cube` looks still work on the Mac. Same recipe files.
+- **Live preview (`EditPreview`):** slider moves render a 2048 px copy off the main thread, skipping settings that were passed, then the full size after 250 ms of rest. Before, every move rendered the full photo on the main thread.
+- **Tuned against Core Image on Kodak photos:** tint was a third as strong (0.25 → 0.6); vibrance turned skin orange (× 0.6 when raising). Left different on purpose: contrast, where Core Image works in linear light and crushes the midtones, and shadows/highlights, which keep the colour.
+- **Speed (M3, load about 41):** 2048 px preview, Go median 59 ms vs Core Image 15; 24 MP, 180 vs 101. Slower per frame, but off the main thread and on a smaller picture.
+- **Auto on Kodak, Go vs Apple's:** untouched 18 kept / 3 changed a lot (was 15/4); dark 22 better, 0 worse (same); bright 3 worse (was 6); casts still not fixed, by design. 0.01 s a photo (was 0.7).
+- **Checked:** `make test-logic` 199/0, `make golib-test` 76/0, `go test ./edit`; before/after sheets looked at. **Not checked:** the sliders by hand in the app.

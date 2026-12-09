@@ -247,7 +247,7 @@ struct IntegrationTest {
         await EditRecipeTest.run { check($0, $1, $2) }
 
         // === Test 10: Auto ===
-        AutoEnhanceTest.run { check($0, $1, $2) }
+        await AutoEnhanceTest.run { check($0, $1, $2) }
 
         // === Summary ===
         print("\n=== Results: \(passed) passed, \(failed) failed ===")

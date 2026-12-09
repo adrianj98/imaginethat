@@ -176,3 +176,16 @@ func BuiltInLook(id string) *Cube {
 	}
 	return generateCube(33, func(c rgb) rgb { return clamp01(f(c)) })
 }
+
+// NewCube makes a table from size³ RGBA colours, red changing fastest; their
+// alpha is ignored.
+func NewCube(size int, rgba []float32) (*Cube, error) {
+	if size < 2 || size > 64 || len(rgba) != size*size*size*4 {
+		return nil, fmt.Errorf("bad colour table: size %d, %d numbers", size, len(rgba))
+	}
+	c := &Cube{size: size, entries: make([]rgb, size*size*size)}
+	for i := range c.entries {
+		c.entries[i] = rgb(rgba[i*4 : i*4+3])
+	}
+	return c, nil
+}

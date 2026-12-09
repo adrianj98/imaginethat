@@ -65,7 +65,7 @@ func (r Recipe) changesColor(look *Cube) bool {
 func (r Recipe) colorFunc(look *Cube) func(rgb) rgb {
 	// Exposure and white balance are gains on linear light, as in a camera.
 	// White balance keeps a grey's luminance.
-	gain := [3]float64{math.Exp2(0.4 * r.Warmth), math.Exp2(-0.25 * r.Tint), math.Exp2(-0.4 * r.Warmth)}
+	gain := [3]float64{math.Exp2(0.4 * r.Warmth), math.Exp2(-0.6 * r.Tint), math.Exp2(-0.4 * r.Warmth)}
 	norm := math.Exp2(r.Exposure) / (0.2126*gain[0] + 0.7152*gain[1] + 0.0722*gain[2])
 	linear := r.Exposure != 0 || r.Warmth != 0 || r.Tint != 0
 	curve := newToneCurve(r.Shadows, r.Highlights)
@@ -97,6 +97,9 @@ func (r Recipe) colorFunc(look *Cube) func(rgb) rgb {
 			// Muted colours move most, vivid ones hardly at all.
 			vivid := min(max(c[0], c[1], c[2])-min(c[0], c[1], c[2]), 1)
 			k := 1 + vibrance*(1-vivid)
+			if vibrance > 0 {
+				k = 1 + 0.6*vibrance*(1-vivid) // at full strength, skin turned orange
+			}
 			for i := range c {
 				c[i] = y + (c[i]-y)*k
 			}

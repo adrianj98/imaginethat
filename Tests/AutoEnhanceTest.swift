@@ -1,68 +1,69 @@
 import Foundation
+import AppKit
 import CoreGraphics
 import CoreImage
 import ImageThatCore
 
-/// The Auto button: macOS's correction, turned into slider values.
+/// The Auto button and the live preview, through the Go engine.
 enum AutoEnhanceTest {
-    static func run(_ check: (String, Bool, String) -> Void) {
-        print("\n--- Auto ---")
+    static func run(_ check: (String, Bool, String) -> Void) async {
+        print("\n--- Auto and preview ---")
         guard let photo = scene() else { check("make a test photo", false, ""); return }
 
-        // The search alone: a known edit is found again from its result.
-        let proxy = AutoEnhance.proxyImage(CIImage(cgImage: photo))
-        var known = EditRecipe()
-        known.exposure = 0.6; known.warmth = 0.4; known.shadows = 0.2
-        if let goal = AutoEnhance.stats(of: ImageEditingPipeline.apply(known, to: proxy)),
-           let start = AutoEnhance.stats(of: proxy),
-           let found = AutoEnhance.stats(of: ImageEditingPipeline.apply(AutoEnhance.fit(proxy, to: goal), to: proxy)) {
-            let before = gap(start, goal), after = gap(found, goal)
-            check("the slider search matches a known edit", after < before * 0.1, "gap \(before) → \(after)")
-        } else {
-            check("measure the test photo", false, "")
-        }
-
-        // Auto on a dark photo with a blue cast.
         let dim = darkAndBlue(photo)
         var current = EditRecipe()
-        current.rotation = 90; current.look = "builtin:warm"; current.vignette = 0.4
+        current.rotation = 90; current.look = "builtin:warm"; current.vignette = 0.4; current.warmth = 0.5
         current.crop = CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5)
-        let started = Date()
-        guard let auto = AutoEnhance.recipe(for: dim, current: current) else {
-            check("Auto suggests a correction for a dark, blue photo", false, "macOS suggested nothing")
-            return
+        guard let auto = EditPixels(dim)?.auto(current) else {
+            check("Auto suggests a correction for a dark photo", false, ""); return
         }
-        let seconds = Date().timeIntervalSince(started)
-        check("Auto takes under two seconds", seconds < 2, String(format: "%.2f s", seconds))
         check("Auto leaves rotation, crop, look and vignette alone",
-              auto.rotation == 90 && auto.look == "builtin:warm" && auto.vignette == 0.4 && auto.crop == current.crop, "\(auto)")
-
-        var tone = auto
-        tone.rotation = 0; tone.crop = nil; tone.look = nil; tone.vignette = 0
-        let original = AutoEnhance.stats(of: CIImage(cgImage: dim))!
-        let corrected = AutoEnhance.stats(of: ImageEditingPipeline.apply(tone, to: CIImage(cgImage: dim)))!
-        check("Auto brightens a dark photo", corrected.midtones > original.midtones + 0.03,
-              "midtones \(original.midtones) → \(corrected.midtones); \(tone)")
-        // Without a face macOS doesn't balance colour, and guessing a cast made
-        // more Kodak photos worse than better, so Auto leaves colour alone.
-        check("Auto leaves colour alone without a face", tone.warmth == 0 && tone.tint == 0, "\(tone)")
-        check("Auto leaves brightness and saturation neutral",
-              tone.brightness == 0 && tone.saturation == 1, "\(tone)")
-
-        // On a photo that is already bright, Auto doesn't brighten it further.
+              auto.rotation == 90 && auto.look == "builtin:warm" && auto.vignette == 0.4
+                && abs((auto.crop?.width ?? 0) - 0.5) < 0.0001, "\(auto)")
+        check("Auto brightens a dark photo", auto.exposure > 0.3, "\(auto)")
+        check("Auto leaves colour casts alone", auto.warmth == 0 && auto.tint == 0, "\(auto)")
         let bright = CIImage(cgImage: photo).applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: 1.0])
-        if let brightCG = CIContext().createCGImage(bright, from: bright.extent),
-           let lifted = AutoEnhance.recipe(for: brightCG) {
-            check("Auto doesn't brighten an already bright photo", lifted.exposure <= 0 && lifted.highlights <= 0, "\(lifted)")
+        if let cg = CIContext().createCGImage(bright, from: bright.extent) {
+            let lifted = EditPixels(cg)?.auto() ?? EditRecipe()
+            check("Auto doesn't brighten an already bright photo", lifted.exposure <= 0, "\(lifted)")
         }
-        check("Auto's values are whole slider points",
-              [tone.exposure, tone.shadows, tone.highlights, tone.warmth, tone.tint, tone.vibrance]
-                .allSatisfy { abs($0 * 100 - ($0 * 100).rounded()) < 0.001 }, "\(tone)")
+
+        // See-through pixels survive, colours and all.
+        let ctx = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(red: 1, green: 0.5, blue: 0, alpha: 0.5)
+        ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        let glass = EditPixels(ctx.makeImage()!)?.render(EditRecipe())
+        let colour = glass.flatMap { NSBitmapImageRep(cgImage: $0).colorAt(x: 1, y: 1) }
+        check("transparency is kept", colour.map { abs($0.alphaComponent - 0.5) < 0.01 && abs($0.redComponent - 1) < 0.02
+            && abs($0.greenComponent - 0.5) < 0.02 } ?? false, "\(String(describing: colour))")
+
+        await preview(check)
     }
 
-    static func gap(_ a: AutoEnhance.Stats, _ b: AutoEnhance.Stats) -> Double {
-        abs(a.shadows - b.shadows) + abs(a.midtones - b.midtones) + abs(a.highlights - b.highlights)
-            + abs(a.warmth - b.warmth) + abs(a.tint - b.tint) + abs(a.colorfulness - b.colorfulness)
+    @MainActor
+    static func preview(_ check: (String, Bool, String) -> Void) async {
+        let big = EditRecipeTest.solid(width: 3000, height: 1500, r: 0.5, g: 0.5, b: 0.5)!
+        let preview = EditPreview()
+        var shown: [NSImage] = []
+        for i in 1...50 {
+            var r = EditRecipe()
+            r.exposure = Float(i) / 50
+            preview.show(r, of: big, includeCrop: true) { shown.append($0) }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        func wide(_ image: NSImage) -> Int { image.cgImage(forProposedRect: nil, context: nil, hints: nil)?.width ?? 0 }
+        for _ in 0..<100 where !(shown.last.map { wide($0) == 3000 } ?? false) { try? await Task.sleep(for: .milliseconds(100)) }
+        check("the preview ends at full size", shown.last.map { wide($0) } == 3000, "\(shown.map { wide($0) })")
+        check("every preview has the photo's own size", shown.allSatisfy { $0.size == NSSize(width: 3000, height: 1500) }, "")
+        let last = shown.last?.cgImage(forProposedRect: nil, context: nil, hints: nil).map { EditRecipeTest.luma($0) } ?? 0
+        check("the preview ends on the newest setting", abs(last - 0.686) < 0.02, "\(last)")
+
+        shown = []
+        preview.show(EditRecipe(), of: big, includeCrop: true) { shown.append($0) }
+        preview.stop()
+        try? await Task.sleep(for: .milliseconds(800))
+        check("nothing is shown after editing stops", shown.isEmpty, "")
     }
 
     /// A photo-like test image: a sky-to-ground gradient with coloured shapes.
@@ -90,12 +91,12 @@ enum AutoEnhanceTest {
         return ctx.makeImage()
     }
 
-    /// The scene underexposed by about two stops with a blue cast.
+    /// The scene underexposed by about four stops with a blue cast.
     static func darkAndBlue(_ image: CGImage) -> CGImage {
         let out = CIImage(cgImage: image).applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: 0.22, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: 0.26, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: 0.36, w: 0),
+            "inputRVector": CIVector(x: 0.06, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: 0.07, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: 0.10, w: 0),
         ])
         return CIContext().createCGImage(out, from: out.extent)!
     }

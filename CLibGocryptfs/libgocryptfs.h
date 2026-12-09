@@ -214,4 +214,17 @@ extern int GocryptfsServerUnlock(int server, char* vaultID, char* password);
 // and forget its password. Always 0.
 extern int GocryptfsServerLock(int server, char* vaultID);
 
+// --- Photo editing (core/edit). No session: pixels in, pixels out, in memory.
+// src is upright sRGB RGBA, alpha not premultiplied, read only during the call.
+
+// Render an edit recipe (its JSON). cube is the recipe's look as cubeSize^3
+// RGBA floats, red changing fastest, or NULL for none. skipCrop draws the whole
+// rotated photo. On success data holds outWidth * outHeight RGBA pixels with no
+// row padding; free with GocryptfsFreeDecryptResult.
+extern DecryptResult GocryptfsEditRender(uint8_t* src, int width, int height, int stride, char* recipeJSON,
+                                         float* cube, int cubeSize, int skipCrop, int* outWidth, int* outHeight);
+// The recipe with its light and colour sliders set to suit the photo, as JSON
+// to free(); NULL when the photo needs nothing.
+extern char* GocryptfsEditAuto(uint8_t* src, int width, int height, int stride, char* recipeJSON);
+
 #endif

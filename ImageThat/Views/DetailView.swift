@@ -40,6 +40,7 @@ public struct DetailView: View {
     // Editing state
     @State private var isEditing = false
     @State private var pipeline = ImageEditingPipeline()
+    @State private var editPreview = EditPreview()
     @State private var editedImage: NSImage?
     @State private var editMode: EditMode = .adjust
     @State private var cropAspect: CropAspect = .free
@@ -771,11 +772,15 @@ public struct DetailView: View {
 
     private func updateEditedImage() {
         guard let sourceCG = originalCG else { return }
-        guard isEditing else { editedImage = nil; return }
-        editedImage = pipeline.render(source: sourceCG, includeCrop: !isCropping)
+        guard isEditing else {
+            editPreview.stop()
+            editedImage = nil
+            return
+        }
+        editPreview.show(pipeline.recipe, of: sourceCG, includeCrop: !isCropping) { editedImage = $0 }
     }
 
-    /// Sets the sliders to macOS's correction, worked out off the main thread.
+    /// Sets the sliders to suit the photo, worked out off the main thread.
     private func runAuto() {
         guard let original = originalCG, !isAutoRunning else { return }
         let current = pipeline.recipe
@@ -783,7 +788,7 @@ public struct DetailView: View {
         autoNote = nil
         Task {
             let suggested = await Task.detached(priority: .userInitiated) {
-                AutoEnhance.recipe(for: original, current: current)
+                EditPixels(original, maxSide: 512)?.auto(current)
             }.value
             isAutoRunning = false
             // The photo may have changed, or editing ended, while it worked.
@@ -802,6 +807,7 @@ public struct DetailView: View {
         editMode = .adjust
         cropAspect = .free
         pipeline.clear()
+        editPreview.stop()
         editedImage = nil
     }
 
