@@ -12,6 +12,11 @@ struct IntegrationTest {
             ViewerUITest.run(folder: CommandLine.arguments[2], output: CommandLine.arguments[3])
             exit(0)
         }
+        // `IntegrationTest auto-report <photos> <output>` checks Auto on real photos.
+        if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "auto-report" {
+            AutoReport.run(folder: CommandLine.arguments[2], output: CommandLine.arguments[3])
+            exit(0)
+        }
         if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "copy-ui" {
             CopyUITest.run(folder: CommandLine.arguments[2], output: CommandLine.arguments[3])
         }
@@ -27,6 +32,12 @@ struct IntegrationTest {
                 print("  FAIL: \(name) \(detail)")
                 failed += 1
             }
+        }
+
+        // `IntegrationTest next-video` runs only the next-video test.
+        if CommandLine.arguments.dropFirst() == ["next-video"] {
+            await NextVideoTest.run { check($0, $1, $2) }
+            exit(failed > 0 ? 1 : 0)
         }
 
         // === Test 1: FolderSource ===
@@ -240,6 +251,12 @@ struct IntegrationTest {
 
         // === Test 9: Edit recipes and looks ===
         await EditRecipeTest.run { check($0, $1, $2) }
+
+        // === Test 10: Auto ===
+        await AutoEnhanceTest.run { check($0, $1, $2) }
+
+        // === Test 11: Next video in the viewer ===
+        await NextVideoTest.run { check($0, $1, $2) }
 
         // === Summary ===
         print("\n=== Results: \(passed) passed, \(failed) failed ===")

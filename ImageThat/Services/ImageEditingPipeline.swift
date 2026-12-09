@@ -1,6 +1,7 @@
 import AppKit
-import CoreImage
 import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 import Combine
 
 public final class ImageEditingPipeline: NSObject, ObservableObject {
@@ -55,18 +56,6 @@ public final class ImageEditingPipeline: NSObject, ObservableObject {
         recipe = savedRecipe
     }
 
-    /// Renders the edited image from a source CGImage.
-    /// `includeCrop: false` renders the whole rotated frame for the crop editor.
-    func render(source: CGImage, includeCrop: Bool = true) -> NSImage {
-        let cg = Self.render(recipe, source: source, includeCrop: includeCrop) ?? source
-        return NSImage(cgImage: cg, size: NSZeroSize)
-    }
-
-    /// Export rendered image as PNG or JPEG bytes.
-    func exportData(source: CGImage, format: String = "jpeg") -> Data {
-        Self.exportData(recipe, source: source, format: format)
-    }
-
     /// Reset all edits to defaults (an unedited photo, not the saved edits).
     func reset() {
         recipe = EditRecipe()
@@ -80,108 +69,40 @@ public final class ImageEditingPipeline: NSObject, ObservableObject {
 
     // MARK: - Rendering a recipe
 
-    /// One context for every render: making one per frame is slow, and it
-    /// caches GPU state between slider moves.
-    private static let context = CIContext(options: [.cacheIntermediates: false])
-
-    /// The photo with `recipe` applied, or nil if Core Image could not render.
+    /// The photo with `recipe` applied, or nil if it could not be rendered.
     public static func render(_ recipe: EditRecipe, source: CGImage, includeCrop: Bool = true,
-                       looks: LookLibrary = .shared) -> CGImage? {
-        let image = apply(recipe, to: CIImage(cgImage: source), includeCrop: includeCrop, looks: looks)
-        return context.createCGImage(image, from: image.extent)
+                              looks: LookLibrary = .shared) -> CGImage? {
+        EditPixels(source)?.render(recipe, includeCrop: includeCrop, looks: looks)
     }
 
-    public static func exportData(_ recipe: EditRecipe, source: CGImage, format: String) -> Data {
+    /// The edited photo as a JPEG or PNG file, with the date, place and camera
+    /// recorded in `original`, the photo's own file. Empty if it fails.
+    public static func exportData(_ recipe: EditRecipe, source: CGImage, format: String, original: Data? = nil) -> Data {
         guard let cg = render(recipe, source: source) else { return Data() }
-        let bitmap = NSBitmapImageRep(cgImage: cg)
-        if format.lowercased() == "png" {
-            return bitmap.representation(using: .png, properties: [:]) ?? Data()
-        }
-        return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.92]) ?? Data()
+        let type = format.lowercased() == "png" ? UTType.png : UTType.jpeg
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil) else { return Data() }
+        var properties = original.map { details(of: $0) } ?? [:]
+        properties[kCGImageDestinationLossyCompressionQuality] = 0.92
+        CGImageDestinationAddImage(dest, cg, properties as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? out as Data : Data()
     }
 
-    /// The order is part of the recipe format: light, then colour, then the
-    /// look, then detail, then geometry.
-    public static func apply(_ r: EditRecipe, to input: CIImage, includeCrop: Bool = true,
-                      looks: LookLibrary = .shared) -> CIImage {
-        var image = input
-
-        if r.exposure != 0 {
-            image = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: r.exposure])
+    /// What a photo's file records about it, less what editing makes untrue:
+    /// the pixels are upright and may be a different size.
+    private static func details(of file: Data) -> [CFString: Any] {
+        guard let source = CGImageSourceCreateWithData(file as CFData, nil),
+              let all = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return [:] }
+        var kept: [CFString: Any] = [kCGImagePropertyOrientation: 1]
+        for key in [kCGImagePropertyExifDictionary, kCGImagePropertyExifAuxDictionary, kCGImagePropertyGPSDictionary,
+                    kCGImagePropertyTIFFDictionary, kCGImagePropertyIPTCDictionary] {
+            guard var part = all[key] as? [CFString: Any] else { continue }
+            part[kCGImagePropertyExifPixelXDimension] = nil
+            part[kCGImagePropertyExifPixelYDimension] = nil
+            part[kCGImagePropertyExifColorSpace] = nil
+            if key == kCGImagePropertyTIFFDictionary { part[kCGImagePropertyTIFFOrientation] = 1 }
+            kept[key] = part
         }
-
-        if r.warmth != 0 || r.tint != 0 {
-            // Telling Core Image the light was bluer than it was warms the photo.
-            image = image.applyingFilter("CITemperatureAndTint", parameters: [
-                "inputNeutral": CIVector(x: 6500 + CGFloat(r.warmth) * 3000, y: CGFloat(r.tint) * 100),
-                "inputTargetNeutral": CIVector(x: 6500, y: 0),
-            ])
-        }
-
-        if r.highlights != 0 || r.shadows != 0 {
-            // A tone curve through fixed points: easy to repeat exactly elsewhere.
-            image = image.applyingFilter("CIToneCurve", parameters: [
-                "inputPoint0": CIVector(x: 0, y: 0),
-                "inputPoint1": CIVector(x: 0.25, y: 0.25 + CGFloat(r.shadows) * 0.2),
-                "inputPoint2": CIVector(x: 0.5, y: 0.5),
-                "inputPoint3": CIVector(x: 0.75, y: 0.75 + CGFloat(r.highlights) * 0.2),
-                "inputPoint4": CIVector(x: 1, y: 1),
-            ])
-        }
-
-        if r.brightness != 0 || r.contrast != 1 || r.saturation != 1 {
-            image = image.applyingFilter("CIColorControls", parameters: [
-                kCIInputBrightnessKey: r.brightness,
-                kCIInputContrastKey: r.contrast,
-                kCIInputSaturationKey: r.saturation,
-            ])
-        }
-
-        if r.vibrance != 0 {
-            image = image.applyingFilter("CIVibrance", parameters: ["inputAmount": r.vibrance])
-        }
-
-        if let id = r.look, r.lookAmount > 0, let look = looks.look(id: id) {
-            let looked = image.applyingFilter("CIColorCubeWithColorSpace", parameters: [
-                "inputCubeDimension": look.cube.dimension,
-                "inputCubeData": look.cube.data,
-                "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!,
-            ])
-            image = r.lookAmount >= 1 ? looked : looked.applyingFilter("CIDissolveTransition", parameters: [
-                kCIInputTargetImageKey: image,
-                kCIInputTimeKey: 1 - r.lookAmount,
-            ])
-        }
-
-        if r.sharpness != 0 {
-            image = image.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: r.sharpness])
-        }
-
-        if r.vignette != 0 {
-            image = image.applyingFilter("CIVignette", parameters: [
-                kCIInputIntensityKey: r.vignette * 1.5,
-                kCIInputRadiusKey: 1.5,
-            ])
-        }
-
-        // Filters may grow the extent (sharpen, vignette); keep the photo's frame.
-        image = image.cropped(to: input.extent)
-
-        // Rotation, clockwise (Core Image's positive angle turns counterclockwise)
-        if r.rotation != 0 {
-            let radians = -CGFloat(r.rotation) * .pi / 180
-            image = image.transformed(by: CGAffineTransform(rotationAngle: radians))
-        }
-
-        if includeCrop, let crop = r.crop {
-            let extent = image.extent
-            let rect = CGRect(x: extent.minX + crop.minX * extent.width,
-                              y: extent.minY + (1 - crop.maxY) * extent.height,
-                              width: crop.width * extent.width,
-                              height: crop.height * extent.height).integral
-            image = image.cropped(to: rect.intersection(extent))
-        }
-
-        return image
+        return kept
     }
 }

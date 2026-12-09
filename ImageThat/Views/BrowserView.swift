@@ -69,7 +69,7 @@ public struct BrowserView: View {
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
-                    .task(id: item.id) {
+                    .task(id: "\(item.id)-\(appState.thumbnailRevisions[item.id] ?? 0)") {
                         selectedPreview = nil
                         selectedPreview = await appState.loadThumbnail(for: item, size: CGSize(width: 200, height: 200))
                     }
@@ -182,6 +182,7 @@ public struct ThumbnailCell: View {
     @State private var thumbnail: NSImage?
     @State private var thumbnailLoadFailed = false
     @State private var lastItemID: MediaItem.ID?
+    @State private var lastRevision = 0
 
     private var isSelected: Bool { appState.selectedIndex == index }
 
@@ -263,11 +264,13 @@ public struct ThumbnailCell: View {
                 cellContent
             }
         }
-        .task(id: "\(item.id)-\(isSelected)", priority: isSelected ? .userInitiated : .utility) {
-            if item.id != lastItemID {
+        .task(id: "\(item.id)-\(isSelected)-\(appState.thumbnailRevisions[item.id] ?? 0)", priority: isSelected ? .userInitiated : .utility) {
+            let revision = appState.thumbnailRevisions[item.id] ?? 0
+            if item.id != lastItemID || revision != lastRevision {
                 thumbnail = nil
                 thumbnailLoadFailed = false
                 lastItemID = item.id
+                lastRevision = revision
             }
             if thumbnail == nil && !thumbnailLoadFailed {
                 let result = await appState.loadThumbnail(for: item, size: CGSize(width: 200, height: 200))

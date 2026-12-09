@@ -1,5 +1,19 @@
 # aj-log
 
+## 2026-12-08 — Mac viewer: a playing video is no longer black
+After the fix below, the user still saw black: the video was playing (0:08, 60 s buffered) with no picture.
+- **Cause:** the viewer kept one `AVPlayerLayer` and handed it each new player. The layer then often never became ready to display, though the player ran. Videos with a sound track hit it nearly every time.
+- **VideoPlayerView.swift:** the picture view's identity is now its player (`.id(ObjectIdentifier(player))`), so each video gets a new layer.
+- **Tests/NextVideoTest.swift:** steps through 4 local videos with sound and checks the layer is ready to display. Before: 3 of 4 black (2 runs of 2); after: none.
+- **Checked:** `make test-logic` 194/0.
+
+## 2026-12-08 — Mac viewer: the next video no longer stays black
+User reported: "sometimes when moving to the next video it is black" (server vault, video to video, black and silent, every few videos).
+- **Cause:** the viewer never let go of the video it left. Each old player and its item stayed alive, and the item's `EncryptedResourceLoader` only stops reading when it is freed, so every video left behind kept downloading to its end. After a couple of them the link had nothing left for the video on screen.
+- **VideoPlayerView.swift:** new `closePlayer()`, called when the item changes and when the view goes away: detaches the frame grabber, pauses, removes the time observer (its token was thrown away before, and its closure kept the player alive) and empties the player, which frees the item and stops its downloads.
+- **Tests/NextVideoTest.swift (new, in `make test-logic`; alone: `IntegrationTest next-video`):** steps the real viewer through 6 videos on a simulated 2.5 MB/s link. Before the fix: black from the third video on, 6 players alive (2 runs of 2). After: every video plays in 2-3 s, 1 alive (3 runs of 3).
+- **Checked:** `make test-logic` 193/0. **Not checked:** by hand on the user's own server.
+
 ## 2026-11-13 — Copy to clipboard: whole image, video frame, or a selected region (Mac, web, Android)
 User asked: "should be able to copy a image or select part of an image or video and put it in the clipboard". Chosen with the user: all three apps; a Select tool button (drag a rectangle, then Copy); vault items copy too, with no warning, marked so clipboard managers skip them.
 
@@ -959,6 +973,63 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Fix, so it reads the same on every source:** a 405 on a raw write is now `remote.ErrServerCantWrite`, a kind of `vault.ErrReadOnlyBackend`, with new return code -14. The Mac says "this server doesn't accept changes; update imagethat-web on it to v0.6.0 or later". Android shows the Go error text, which says the same.
 - **Real fix:** update the server to v0.6.0 or later; that release already has the binaries.
 - **Tests:** `TestStatusServerCantWrite` (failed first); client-decrypt recipe save/replace/remove in `RemoteServerTest`. **Checked:** `make core-test`, `make golib-test` (76/0), `make web-test`, `make build`, `make test-logic` 190/0 (before the Go change).
+
+## 2026-12-03 — Release v0.7.0; Auto button in the Mac edit panel
+- **Release v0.7.0** (tag pushed, workflow 47201110054 succeeded): Mac editing plus the clearer error for servers too old to save. Assets: Android APK, imagethat-web for darwin/linux, amd64/arm64, SHA256SUMS. The user's server works on v0.6.
+- **Auto** (`ImageThat/Services/AutoEnhance.swift`, an Auto button at the top of Adjust): Core Image's `autoAdjustmentFilters` (no red-eye) runs on a 128 px copy of the photo, then a coordinate search finds the slider values (exposure, shadows, highlights, warmth, tint, vibrance) that make our own renderer match. So Auto only sets sliders: visible, adjustable, undone by Reset All, and saved as a normal edit recipe that other apps can render. Brightness, contrast and saturation go back to neutral; rotation, crop, look, sharpness and vignette stay. Values are rounded to whole slider points. It runs off the main thread; if macOS suggests nothing, the panel says "This photo already looks balanced."
+- **Colour casts:** macOS only balances colour by skin tones (`CIFaceBalance`), so a landscape kept its blue cast, and brightening made it stronger. Without a face, Auto now takes the cast half-way to neutral, enough for a blue indoor shot without greying a sunset. The cast is measured relative to brightness, because brightening grows a cast's absolute size.
+- **Found by the tests:** the first search moved each slider at most one halving step per round, so exposure stopped at 0.78. It now keeps stepping while that helps.
+- **Tests:** new `Tests/AutoEnhanceTest.swift` checks that the search recovers a known edit, and that on a dark, blue photo Auto brightens it (midtones 0.39 → 0.53) and reduces the cast (−0.16 → −0.11 relative), keeps geometry and look, uses whole points and takes under 2 s (1.3 s here). **Checked:** `make build`, `make test-logic` 196/0.
+- **Not checked:** Auto on real photos in the app, and photos with faces (the CIFaceBalance path).
+
+## 2026-12-03 — Auto tested on real photos, then redesigned
+- **Branches:** the user asked to work on `main`; `mac-auto-enhance` was fast-forwarded into `main` and both merged branches deleted. Commits now go straight to `main` (saved as a memory).
+- **New check, `IntegrationTest auto-report <photos> <out>`** (`Tests/AutoReport.swift`): runs Auto on each photo as it is and on spoiled copies (−1.3 EV, +1 EV, blue, orange). It scores whether Auto brings each copy back towards the original, and keeps apart how far macOS's own correction lands and how closely the sliders reproduce it. It writes side-by-side "given | Auto | original" JPEGs. Run on the 24 Kodak test photos (public, downloaded to the session scratch folder).
+- **What the first run showed:** the slider search reproduced macOS's correction almost exactly (mean miss 0.0002), but the result was often bad. Matching six summary numbers with six sliders gave odd combinations: a green-cyan wall on kodim01, vibrance +0.8 with warmth −0.36. The "half-way to neutral" cast rule cooled warm scenes. Untouched photos: 10 kept, 4 changed a lot; over-bright 0/24 better; blue 1/24.
+- **Redesign** (`ImageThat/Services/AutoEnhance.swift`): vibrance is macOS's own value; tone (exposure, contrast, shadows, highlights) is fitted to five brightness levels (2/10/50/90/98 %) with a small cost per slider, so the gentlest match wins; warmth and tint change only when macOS balanced a face. Nothing else guesses a cast: a grey-pixel cast estimate was tried and couldn't tell a blue cast from a warm scene. A "pull down over-bright midtones" rule was tried and dropped: it fixed some copies but turned kodim20 (hazy, high-key) almost black. Kept: on a photo with midtones above 0.55, Auto may not raise exposure or highlights.
+- **Kodak results now:** untouched 15 kept / 4 changed a lot (by macOS's own taste, e.g. +0.6 EV on kodim01/11; the pictures look fine); dark 22/24 better, 0 worse; over-bright 0 better, 6 slightly worse (was 16); blue and orange casts aren't fixed (by design). About 0.7 s per photo (was 1.2 s).
+- **Tests:** `AutoEnhanceTest` now checks that colour is left alone without a face, brightness and saturation stay neutral, and an already-bright photo isn't brightened; the blue-cast check went, since Auto no longer does that. **Checked:** `make test-logic` 198/0; looked at the before/after sheets for kodim01, 04, 07 (dark), 11, 17, 20.
+
+## 2026-12-08 — Go photo-editing engine (`core/edit`)
+- **Why:** the user wants editing done in Go and shared by the Mac and Android, with only the UI per platform. Matching Apple's filters isn't required, and HEIC/RAW needn't be opened in Go.
+- **What:** `core/edit` reads the existing recipe JSON and renders it on sRGB pixels in memory: light and colour, built-in and `.cube` looks, sharpen, vignette, rotate, crop. The colour steps are baked into one 65³ table, so a pixel costs one lookup and is rounded to 8 bits once. Nothing uses it yet; the Mac still edits with Core Image.
+- **Reference:** GPUImage (BSD-3, notice in `core/edit/LICENSE-GPUImage.txt`). Ours differ for exposure and white balance (linear light), vibrance (spares vivid colours; GPUImage's does the opposite) and highlights/shadows (two-way curve). bild was measured and rejected (slow saturation/sharpen/rotate, rounds to 8 bits per step); libvips lacks the sliders and is LGPL.
+- **Table size:** 33³ was off by up to 6.9/255 at extreme settings; 65³ is within 2.9.
+- **Checked:** `go test -race ./edit`. Timings were noisy (machine load about 40): 24 MP colour edit about 0.2 s at best.
+
+## 2026-12-08 — Android photo editing, on the Go engine
+- **Why:** the user asked to go ahead with the Go editor and use it in the Android app.
+- **Go:** `core/mobile/edit.go` (Editor: pixels in strips, render, Auto, export), `core/edit/auto.go` (gentle Auto: lifts dark photos, widens flat ones, adds colour to muted ones; no cast guessing or darkening, which went wrong on the Mac), `core/edit/exif.go` (an exported JPEG keeps date, place and camera; orientation set upright, the unedited thumbnail wiped).
+- **Android:** an Edit button in the viewer opens `ui/EditScreen.kt`: Adjust (Auto, 11 sliders), Looks (six built in), Crop (drag, rotate). Save writes the Mac's recipe file and keeps the original; Save a copy and Replace original write pixels. The viewer and Copy show saved edits. Deleting or moving a photo takes its edits along. Nothing decrypted touches the disk.
+- **Replace:** vaults never overwrite, so the new file is stored first, the original moved aside, and only deleted once the new one has its name and the old edits are gone; any failure puts the original back.
+- **Over 24 MP:** Save works; a copy or Replace is refused rather than quietly shrunk.
+- **Checked:** Go tests and a 10 s Exif fuzz; `make android-test`; on the pixel6atd emulator `EditFlowTest` 5/5, and with BrowserFlowTest and NoPlaintextOnDiskTest 22/25. The three failures (two fullscreen-bar tests, video frame copy) fail the same without these changes. `BrowserViewModelTest` now expects the edits file in deletes and moves.
+- **Not checked:** a real phone; HEIC; speed (3 MP render 325 ms on the emulator with the Mac at load 40); Go Auto on the Kodak photos.
+
+## 2026-12-08 — Mac editing moved to the Go engine
+- **Why:** the user asked to do editing in Go instead of Apple's libraries, so the Mac and Android render the same.
+- **What:** `gocryptfs-lib/edit.go` (GocryptfsEditRender, GocryptfsEditAuto) and `ImageThat/Services/EditPixels.swift`. The Core Image renderer and `AutoEnhance.swift` (Apple's Auto) are gone; Auto is `core/edit/auto.go`. `.cube` looks still work on the Mac. Same recipe files.
+- **Live preview (`EditPreview`):** slider moves render a 2048 px copy off the main thread, skipping settings that were passed, then the full size after 250 ms of rest. Before, every move rendered the full photo on the main thread.
+- **Tuned against Core Image on Kodak photos:** tint was a third as strong (0.25 → 0.6); vibrance turned skin orange (× 0.6 when raising). Left different on purpose: contrast, where Core Image works in linear light and crushes the midtones, and shadows/highlights, which keep the colour.
+- **Speed (M3, load about 41):** 2048 px preview, Go median 59 ms vs Core Image 15; 24 MP, 180 vs 101. Slower per frame, but off the main thread and on a smaller picture.
+- **Auto on Kodak, Go vs Apple's:** untouched 18 kept / 3 changed a lot (was 15/4); dark 22 better, 0 worse (same); bright 3 worse (was 6); casts still not fixed, by design. 0.01 s a photo (was 0.7).
+- **Checked:** `make test-logic` 199/0, `make golib-test` 76/0, `go test ./edit`; before/after sheets looked at. **Not checked:** the sliders by hand in the app.
+
+## 2026-12-08 — Mac editing: photo details kept, edited thumbnails, faster Go rendering
+- **Why:** the user asked to finish what the Go conversion left undone.
+- **Date, place and camera:** Replace and Save Copy on the Mac dropped them, for good in Replace's case. The export now carries them over from the original file (`originalData` on each source), marked upright, and fails rather than lose them. It also runs off the main thread.
+- **Thumbnails:** the Mac grid draws a photo's saved edits over the cached original preview, and redraws after Save or Replace. Go-made previews are turned upright (`edit.Orientation`); the cache key changed so old sideways ones aren't used.
+- **Speed:** the colour table's slow powers are worked out per channel (3×65, not 65³), and photos without sharpening or vignette take a shorter path.
+- **Checked:** `go vet`, `make build`. The test suites were not run, at the user's request; speed not measured.
+
+## 2026-12-08 — Colour-correction presets; the Android editor finished
+- **Why:** the user asked for colour-correction presets, and to finish what the Go conversion left undone.
+- **Presets** (`core/edit/preset.go`, shared): Too yellow, Too blue, Too green, Too pink, Too dark, Too bright, Backlit, Hazy, Faded, Too vivid, Underwater, and None. Each replaces the light and colour sliders, which stay adjustable; look, detail, rotation and crop are kept. Mac: under "Fix" in Adjust. Android: a row under Auto. The strengths are first guesses.
+- **Android thumbnails** show saved edits. Each photo tile now looks for an edits file, one more read per tile.
+- **Android looks:** "Add .cube looks" copies files into the app (`media/Looks.kt`), under the Mac's ids, so a look on both shows on both. A recipe can only name a file in that folder.
+- **Android, over 24 MP:** exported at full size, read in bands (`PhotoEditor.ofLarge`); refused only when free memory is short.
+- **Android crop and zoom:** drag corners, edges or the whole crop; pinch, double-tap and drag to zoom while adjusting.
+- **Checked:** `make build`, `make android-aar`, `make android-debug`. No test suites run, at the user's request.
 
 ## 2026-12-08 — Research: opt-in, downloadable AI models for editing on the device
 Research only, asked for as "how we could download a llm to do image manipulation locally, such as opt in to download it". No dependencies or app code added. Findings: `docs/superpowers/specs/2026-12-08-local-ai-editing-research.md`.

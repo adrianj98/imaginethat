@@ -21,6 +21,8 @@ public class AppState: ObservableObject {
     }
     @Published public var mediaItems: [MediaItem] = []
     @Published public var selectedIndex: Int = 0
+    /// Counts a photo's edits, so its thumbnail is drawn again.
+    @Published public private(set) var thumbnailRevisions: [MediaItem.ID: Int] = [:]
     @Published public var viewMode: ViewMode = .grid
     @Published public var isLoading = false
     @Published public var errorMessage: String?
@@ -658,10 +660,8 @@ public class AppState: ObservableObject {
     }
 
     public func invalidateThumbnail(for item: MediaItem) {
-        // Re-trigger BrowserView's ThumbnailCell task by momentarily replacing the item
-        if let index = mediaItems.firstIndex(where: { $0.id == item.id }) {
-            mediaItems[index] = item
-        }
+        thumbnailCache.remove(for: item.id)
+        thumbnailRevisions[item.id, default: 0] += 1
     }
 
     public func insertMediaItem(_ item: MediaItem, after existing: MediaItem) {
@@ -671,29 +671,41 @@ public class AppState: ObservableObject {
     }
 
     public func loadThumbnail(for item: MediaItem, size: CGSize) async -> NSImage? {
-        // 1. Decoded images for the visible grid (memory only)
+        // Decoded images for the visible grid (memory only)
         if let cached = thumbnailCache.get(for: item.id) {
             return cached
         }
-
         guard let source = mediaSource else { return nil }
+        let revision = thumbnailRevisions[item.id]
+        guard var image = await originalThumbnail(for: item, size: size, source: source) else { return nil }
+        // The caches below keep the original's preview; its edits go on top.
+        if item.mediaType == .image, let store = source as? EditRecipeStore,
+           let recipe = try? await store.loadEditRecipe(for: item), !recipe.isIdentity,
+           let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let edited = await Task.detached(priority: .utility) { EditPixels(cg)?.render(recipe) }.value
+            if let edited { image = NSImage(cgImage: edited, size: .zero) }
+        }
+        // Edited again meanwhile: this one is already out of date.
+        if thumbnailRevisions[item.id] == revision { thumbnailCache.set(image, for: item.id) }
+        return image
+    }
+
+    private func originalThumbnail(for item: MediaItem, size: CGSize, source: any MediaSource) async -> NSImage? {
         let maxEdge = Int(max(size.width, size.height) * 2) // retina
 
-        // 2. Vault sources: the engine's caches (encrypted memory, disk sealed
+        // Vault sources: the engine's caches (encrypted memory, disk sealed
         //    with the vault key) and its own decoders for JPEG/PNG/GIF/WebP/BMP.
         let engine = Self.thumbnailer(for: source)
         if let engine,
            let jpeg = try? engine.thumbnail(path: item.url.path, maxEdge: maxEdge),
            let image = NSImage(data: jpeg) {
-            thumbnailCache.set(image, for: item.id)
             return image
         }
 
-        // 3. Render here (plain folders, Drive, remote servers; HEIC, RAW and
+        // Otherwise render here (plain folders, Drive, remote servers; HEIC, RAW and
         //    video for vaults) and hand vault previews back to the engine.
         do {
             let thumb = try await source.loadThumbnail(for: item, size: size)
-            thumbnailCache.set(thumb, for: item.id)
             if let engine, let jpeg = thumb.jpegData(compressionFactor: 0.8) {
                 try? engine.storeThumbnail(jpeg, path: item.url.path, maxEdge: maxEdge)
             }

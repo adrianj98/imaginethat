@@ -4,7 +4,7 @@ Mac first, then Android. No editing on the web for now.
 
 ## Choices
 
-- **Each platform renders with its own GPU engine**: Core Image on the Mac, shaders on Android. Sliders stay live, and there is no licence to carry.
+- **The Go engine (`core/edit`) renders edits** on the Mac and Android alike, so a photo looks the same on both. Each app only has the UI.
 - **Looks are 3D colour lookup tables.** Adding a `.cube` file to `~/.imagethat/looks` adds a look; no code changes. Six looks are built in, made from formulas (`LookLibrary.builtIn`), so they carry no third-party licence.
 - **Edits are saved as a recipe beside the original**, which stays untouched. The user can still write the edits into the original (Replace) or save an edited copy (Save Copy).
 - **Colorization (DDColor, on the device, downloaded on first use) comes next.** G'MIC is deferred: its licence is fine only when built without FFTW (GPL) and curl, and it is CPU-only.
@@ -32,12 +32,12 @@ Mac first, then Android. No editing on the web for now.
 
 ## Render order
 
-This order is part of the format, so Android must apply the steps in the same order (`ImageEditingPipeline.apply`):
+This order is part of the format, as `core/edit` applies them (formulas in `color.go` and `render.go`):
 
 1. exposure (stops)
-2. warmth/tint (`CITemperatureAndTint`: neutral `6500 + warmth·3000`, `tint·100`; target `6500, 0`)
+2. warmth/tint (gains on linear light)
 3. highlights/shadows as a tone curve through (0,0) (0.25, 0.25+0.2·shadows) (0.5,0.5) (0.75, 0.75+0.2·highlights) (1,1)
-4. brightness/contrast/saturation (`CIColorControls`)
+4. brightness/contrast/saturation 
 5. vibrance
 6. look, mixed with the photo by `lookAmount`
 7. sharpen
@@ -49,4 +49,5 @@ This order is part of the format, so Android must apply the steps in the same or
 
 - Thumbnails in the browser still show the original.
 - HaldCLUT `.png` looks; only `.cube` is read.
-- Colorization; Android.
+- Colorization.
+- `.cube` looks on Android.

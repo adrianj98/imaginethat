@@ -79,6 +79,9 @@ public protocol OfflineCaching: MediaSource {
 
 /// Protocol for media sources that support writing/saving edited images.
 public protocol WritableMediaSource: MediaSource {
+    /// The file's bytes as stored, decrypted in memory.
+    func originalData(for item: MediaItem) async throws -> Data
+
     /// Replace the original file with edited image data.
     func saveImage(_ imageData: Data, for item: MediaItem) async throws
 

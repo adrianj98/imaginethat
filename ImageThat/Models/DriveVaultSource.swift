@@ -64,6 +64,10 @@ public final class DriveVaultSource: WritableMediaSource, @unchecked Sendable {
 
     // MARK: - WritableMediaSource
 
+    public func originalData(for item: MediaItem) async throws -> Data {
+        try await vault.originalData(for: item)
+    }
+
     public func saveImage(_ imageData: Data, for item: MediaItem) async throws {
         try await vault.saveImage(imageData, for: item)
     }

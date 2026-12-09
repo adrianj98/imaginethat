@@ -1,15 +1,26 @@
 package ai.alertd.imagethat.media
 
+import ai.alertd.imagethat.data.MediaKind
+import ai.alertd.imagethat.data.SourceError
+import ai.alertd.imagethat.data.VaultSource
+import ai.alertd.imagethat.data.loadRecipe
+import ai.alertd.imagethat.data.mediaKindOf
 import ai.alertd.imagethat.ui.Session
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import coil3.ImageLoader
 import coil3.Uri
+import coil3.asImage
 import coil3.decode.DataSource
 import coil3.decode.ImageSource
 import coil3.fetch.FetchResult
 import coil3.fetch.Fetcher
+import coil3.fetch.ImageFetchResult
 import coil3.fetch.SourceFetchResult
 import coil3.request.Options
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okio.Buffer
 import java.io.IOException
 import java.net.URLDecoder
@@ -60,12 +71,33 @@ class ThumbnailFetcher(
             throw IOException(e.message, e)
         }
         if (bytes.isEmpty()) throw IOException("no preview")
+        edited(source, bytes)?.let { return ImageFetchResult(it.asImage(), isSampled = true, dataSource = DataSource.NETWORK) }
         return SourceFetchResult(
             // ReadOnlyFileSystem: if a decoder ever wants a file path, it fails rather than writing plaintext.
             source = ImageSource(Buffer().apply { write(bytes) }, ReadOnlyFileSystem),
             mimeType = "image/jpeg",
             dataSource = DataSource.NETWORK,
         )
+    }
+
+    /** The preview with the photo's saved edits; null when there are none, or they can't be shown. */
+    private suspend fun edited(source: VaultSource, jpeg: ByteArray): Bitmap? {
+        if (mediaKindOf(target.path.substringAfterLast('/'), false, "") != MediaKind.IMAGE) return null
+        val recipe = try {
+            source.loadRecipe(target.path)?.takeUnless { it.isIdentity } ?: return null
+        } catch (e: SourceError) {
+            return null
+        }
+        val plain = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
+        return try {
+            withContext(Dispatchers.Default) { PhotoEditor(plain).use { it.render(recipe) } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } finally {
+            plain.recycle()
+        }
     }
 
     class Factory(private val session: () -> Session) : Fetcher.Factory<Uri> {

@@ -2,12 +2,15 @@ package ai.alertd.imagethat.ui
 
 import ai.alertd.imagethat.ClipProvider
 import ai.alertd.imagethat.R
+import ai.alertd.imagethat.data.EditRecipe
 import ai.alertd.imagethat.data.Item
 import ai.alertd.imagethat.data.LocalSource
 import ai.alertd.imagethat.data.MediaKind
 import ai.alertd.imagethat.data.RemoteSource
 import ai.alertd.imagethat.data.SourceError
 import ai.alertd.imagethat.data.VaultSource
+import ai.alertd.imagethat.data.loadRecipe
+import ai.alertd.imagethat.media.PhotoEditor
 import ai.alertd.imagethat.media.VaultDataSource
 import ai.alertd.imagethat.ui.components.AccentChip
 import ai.alertd.imagethat.ui.components.ActionTile
@@ -235,6 +238,8 @@ class ViewerActions(
     val onSaveOffline: (Item) -> Unit,
     val onMove: (Item) -> Unit,
     val onDelete: (Item) -> Unit,
+    /** A photo was edited: the folder may list differently now. */
+    val onEdited: () -> Unit = {},
 )
 
 /**
@@ -286,6 +291,9 @@ fun ViewerScreen(
     // Whether the video player's own control bar is showing; in fullscreen the exit button rides with it.
     var playerControls by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf<Item?>(null) }
+    var editing by remember { mutableStateOf<Item?>(null) }
+    // Counts the edits made to each photo here, so its page loads again.
+    val revisions = remember { mutableStateMapOf<String, Int>() }
     var menu by remember { mutableStateOf(false) }
     // Full-size pixel dimensions, learned when a page decodes its image or the player reports the video size.
     val dims = remember { mutableStateMapOf<String, IntSize>() }
@@ -347,13 +355,25 @@ fun ViewerScreen(
         }
     }
 
+    editing?.let { item ->
+        EditScreen(session, sourceId, source, item) { changed ->
+            editing = null
+            if (changed) {
+                revisions[item.path] = (revisions[item.path] ?: 0) + 1
+                actions?.onEdited?.invoke()
+            }
+        }
+        return
+    }
+
     Column(Modifier.fillMaxSize().background(Color.Black).testTag("viewer")) {
         Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { pageSize = it }) {
             HorizontalPager(
                 pager, Modifier.fillMaxSize(), beyondViewportPageCount = 0, key = { items[it].path },
                 userScrollEnabled = !selecting,
             ) { page ->
-                val item = items[page]
+                // After Replace, the listed size may be the old file's until the folder reloads.
+                val item = items[page].let { if (revisions[it.path] != null) it.copy(size = 0) else it }
                 val onCopyTarget: (CopyTarget?) -> Unit = { if (it != null) targets[item.path] = it else targets.remove(item.path) }
                 when (item.media) {
                     MediaKind.IMAGE -> ImagePage(
@@ -442,7 +462,13 @@ fun ViewerScreen(
             }
         }
         if (chrome && !selecting && cur != null) {
-            ViewerPanel(cur, dims[cur.path], actions, onInfo = { info = cur }, keep = (source as? LocalSource)?.takeIf { it.cachesFiles })
+            ViewerPanel(
+                cur, dims[cur.path], actions, onInfo = { info = cur },
+                onEdit = if (target != null && cur.media == MediaKind.IMAGE && canEdit(cur)) {
+                    { editing = if (revisions[cur.path] != null) cur.copy(size = 0) else cur }
+                } else null,
+                keep = (source as? LocalSource)?.takeIf { it.cachesFiles },
+            )
         }
     }
 
@@ -454,7 +480,7 @@ fun ViewerScreen(
  * rest of the page is dimmed and the selection outlined. A tap clears it.
  */
 @Composable
-private fun SelectionOverlay(selection: Rect?, onSelection: (Rect?) -> Unit, modifier: Modifier) {
+internal fun SelectionOverlay(selection: Rect?, onSelection: (Rect?) -> Unit, modifier: Modifier) {
     val set by rememberUpdatedState(onSelection)
     val dim = Color.Black.copy(alpha = 0.55f)
     Canvas(
@@ -488,7 +514,7 @@ private fun SelectionOverlay(selection: Rect?, onSelection: (Rect?) -> Unit, mod
 }
 
 @Composable
-private fun ViewerPanel(item: Item, size: IntSize?, actions: ViewerActions?, onInfo: () -> Unit, keep: LocalSource?) {
+private fun ViewerPanel(item: Item, size: IntSize?, actions: ViewerActions?, onInfo: () -> Unit, onEdit: (() -> Unit)?, keep: LocalSource?) {
     Column(
         Modifier.fillMaxWidth().background(Palette.Background).navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -507,6 +533,7 @@ private fun ViewerPanel(item: Item, size: IntSize?, actions: ViewerActions?, onI
                 ActionTile("Save offline", AppIcons.SaveOffline, { actions.onSaveOffline(item) }, Modifier.testTag("viewer-save-offline"), height = 60.dp, background = tile)
             }
             if (keep != null) KeepOnPhoneTile(keep, item, tile)
+            if (onEdit != null) ActionTile("Edit", AppIcons.Edit, onEdit, Modifier.testTag("viewer-edit"), height = 60.dp, background = tile)
             if (actions != null) ActionTile("Move", AppIcons.MoveTo, { actions.onMove(item) }, Modifier.testTag("viewer-move"), height = 60.dp, background = tile)
             ActionTile("Info", AppIcons.Info, onInfo, Modifier.testTag("viewer-info"), height = 60.dp, background = tile)
             if (actions != null) {
@@ -640,7 +667,7 @@ private fun UnsupportedPage(item: Item) {
 
 private sealed interface ImageLoad {
     object Loading : ImageLoad
-    class Ready(val bitmap: Bitmap, val fullSize: IntSize) : ImageLoad
+    class Ready(val bitmap: Bitmap, val fullSize: IntSize, val recipe: EditRecipe?) : ImageLoad
     class Failed(val message: String) : ImageLoad
 }
 
@@ -679,7 +706,9 @@ private fun ImagePage(
             ZoomableImage(l.bitmap, item.name, zoom, { zoom = it }, onTap)
             // Copies decode the file again at full size: the bitmap shown may be downsampled.
             DisposableEffect(l) {
-                onCopyTarget(CopyTarget(l.fullSize, zoom = { zoom }, capture = { region -> copyImage(source, item, l.fullSize, region) }))
+                onCopyTarget(CopyTarget(l.fullSize, zoom = { zoom }, capture = { region ->
+                    if (l.recipe != null) copyEdited(source, item, l.recipe, l.fullSize, region) else copyImage(source, item, l.fullSize, region)
+                }))
                 onDispose { onCopyTarget(null) }
             }
         }
@@ -737,27 +766,49 @@ internal fun pauseOnStop(player: Player, event: Lifecycle.Event) {
     if (event == Lifecycle.Event.ON_STOP) player.pause()
 }
 
-/** Reads the whole (bounded) file into memory and decodes a downsampled, upright bitmap, with the upright full size. */
+/** Reads the whole (bounded) file into memory and decodes a downsampled, upright bitmap with its saved edits, and the full size of that. */
 private suspend fun loadBitmap(source: VaultSource, item: Item): ImageLoad.Ready = withContext(Dispatchers.IO) {
-    val bytes = readImage(source, item)
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0) throw IOException("Not an image this device can display")
-    val sample = decodeSampleSize(bounds.outWidth, bounds.outHeight)
-    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-        ?: throw IOException("Not an image this device can display")
-    val degrees = exifDegrees(bytes).toFloat()
-    val fullSize = if (degrees == 90f || degrees == 270f) IntSize(bounds.outHeight, bounds.outWidth) else IntSize(bounds.outWidth, bounds.outHeight)
-    val upright = if (degrees == 0f) decoded else {
-        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, Matrix().apply { postRotate(degrees) }, true)
-        if (rotated !== decoded) decoded.recycle()
-        rotated
+    // A photo whose edits can't be read is still worth showing.
+    val recipe = if (!canEdit(item)) null else try {
+        source.loadRecipe(item.path)?.takeUnless { it.isIdentity }
+    } catch (e: SourceError.Locked) {
+        throw e
+    } catch (e: SourceError) {
+        null
     }
-    ImageLoad.Ready(upright, fullSize)
+    val bytes = readImage(source, item)
+    val raw = imageBounds(bytes)
+    val degrees = exifDegrees(bytes)
+    val full = if (degrees == 90 || degrees == 270) IntSize(raw.height, raw.width) else raw
+    val upright = decodeUpright(bytes, decodeSampleSize(raw.width, raw.height))
+    if (recipe == null) return@withContext ImageLoad.Ready(upright, full, null)
+    val scale = full.width.toFloat() / upright.width
+    val edited = try {
+        PhotoEditor(upright).use { it.render(recipe) }
+    } finally {
+        upright.recycle()
+    }
+    ImageLoad.Ready(edited, IntSize((edited.width * scale).toInt(), (edited.height * scale).toInt()), recipe)
+}
+
+/** [region] of the edited picture ([full] is its size), or all of it, as [copyImage] does for an unedited one. */
+private suspend fun copyEdited(source: VaultSource, item: Item, recipe: EditRecipe, full: IntSize, region: IntRect?): Bitmap = withContext(Dispatchers.IO) {
+    val bytes = readImage(source, item)
+    val size = imageBounds(bytes)
+    val edited = openEditor(bytes, copySampleSize(size.width, size.height)).use { it.render(recipe) }
+    if (region == null) return@withContext edited
+    val k = edited.width.toFloat() / full.width
+    val l = (region.left * k).toInt().coerceIn(0, edited.width - 1)
+    val t = (region.top * k).toInt().coerceIn(0, edited.height - 1)
+    val cut = Bitmap.createBitmap(
+        edited, l, t, (region.width * k).toInt().coerceIn(1, edited.width - l), (region.height * k).toInt().coerceIn(1, edited.height - t),
+    )
+    if (cut !== edited) edited.recycle()
+    cut
 }
 
 /** Reads the whole (bounded) image file into memory. */
-private suspend fun readImage(source: VaultSource, item: Item): ByteArray {
+internal suspend fun readImage(source: VaultSource, item: Item): ByteArray {
     val total = if (item.size > 0) item.size else source.size(item.path)
     if (total > MAX_IMAGE_BYTES) throw IOException("Too large to preview (${formatSize(total)})")
     val bytes = ByteArray(total.toInt())
@@ -774,7 +825,7 @@ private suspend fun readImage(source: VaultSource, item: Item): ByteArray {
 }
 
 /** Clockwise turn (0, 90, 180, 270) the EXIF orientation asks for; mirrored orientations are not handled. */
-private fun exifDegrees(bytes: ByteArray): Int = runCatching {
+internal fun exifDegrees(bytes: ByteArray): Int = runCatching {
     when (android.media.ExifInterface(ByteArrayInputStream(bytes))
         .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
         android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90

@@ -180,6 +180,14 @@ public final class VaultSource: WritableMediaSource, @unchecked Sendable {
         return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 
+    public func originalData(for item: MediaItem) async throws -> Data {
+        let data = try readFileInChunks(path: item.url.path)
+        guard Int64(data.count) == (try bridge.fileSize(path: item.url.path)) else {
+            throw MediaError.failedToLoadImage(item.name)
+        }
+        return data
+    }
+
     public func saveImage(_ imageData: Data, for item: MediaItem) async throws {
         try bridge.writeFile(path: item.url.path, data: imageData)
     }

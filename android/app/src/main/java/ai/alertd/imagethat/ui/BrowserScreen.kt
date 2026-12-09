@@ -202,6 +202,7 @@ private fun BrowserContent(
                     onSaveOffline = { vm.selectOnly(it); vm.saveSelectedOffline() },
                     onMove = { vm.selectOnly(it); vm.startMove() },
                     onDelete = { vm.selectOnly(it); vm.requestDelete() },
+                    onEdited = vm::refresh,
                 ),
             )
         }

@@ -2,6 +2,7 @@ package ai.alertd.imagethat
 
 import ai.alertd.imagethat.keys.KeyVault
 import ai.alertd.imagethat.local.LocalVaults
+import ai.alertd.imagethat.media.Looks
 import ai.alertd.imagethat.media.ThumbnailFetcher
 import ai.alertd.imagethat.ui.Session
 import android.app.Activity
@@ -43,6 +44,7 @@ class ImageThatApp : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         // Go's default temp dir (/data/local/tmp) is not writable by apps.
         Mobile.setTempDir(cacheDir.absolutePath)
+        Mobile.setLooksDir(Looks.dir(this).absolutePath)
         startAutoLock()
         // The saved idle timeout; until it loads the 5 minute default applies (nothing is unlocked yet).
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {

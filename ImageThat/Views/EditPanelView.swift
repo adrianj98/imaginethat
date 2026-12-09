@@ -35,6 +35,11 @@ struct EditPanelView: View {
     let isSourceWritable: Bool
     /// The source can keep edits beside the photo (an edit recipe).
     let keepsEdits: Bool
+    /// Sets the light and colour sliders to suit the photo.
+    var onAuto: (() -> Void)? = nil
+    var isAutoRunning = false
+    /// Said under the Auto button, e.g. when there was nothing to correct.
+    var autoNote: String? = nil
     @State private var looks: [Look] = LookLibrary.shared.looks
     @State private var lookProblems: [String] = LookLibrary.shared.problems
 
@@ -78,6 +83,36 @@ struct EditPanelView: View {
 
     private var adjustSection: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if let onAuto {
+                VStack(alignment: .leading, spacing: 6) {
+                    Button(action: onAuto) {
+                        HStack(spacing: 8) {
+                            if isAutoRunning {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "wand.and.stars")
+                            }
+                            Text("Auto")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(PillButtonStyle(dark: true, height: 34))
+                    .disabled(isAutoRunning)
+                    .help("Correct light and colour; it sets the sliders below, so you can adjust or reset it")
+                    if let autoNote {
+                        Text(autoNote).font(.system(size: 11)).foregroundStyle(Glass.label)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeading(title: "Fix")
+                FlowLayout(spacing: 6) {
+                    let current = pipeline.recipe
+                    ForEach(EditPreset.all(for: current)) { preset in
+                        chip(preset.name, on: preset.recipe == current) { pipeline.recipe = preset.recipe }
+                    }
+                }
+            }
             SectionHeading(title: "Light")
             slider("Exposure", value: $pipeline.exposure, range: -2...2, display: { $0 * 50 })
             slider("Brightness", value: $pipeline.brightness, range: -1...1, display: { $0 * 100 })
@@ -189,21 +224,25 @@ struct EditPanelView: View {
                 FlowLayout(spacing: 6) {
                     ForEach(CropAspect.allCases, id: \.self) { option in
                         let on = option == aspect
-                        Button(option.rawValue) {
+                        chip(option.rawValue, on: on) {
                             aspect = option
                             pipeline.cropRect = nil
                         }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: on ? .semibold : .regular))
-                        .padding(.horizontal, 12)
-                        .frame(height: 30)
-                        .foregroundStyle(on ? Glass.darkCanvas : Color.white.opacity(0.85))
-                        .background(Capsule().fill(on ? Color.white : Color.white.opacity(0.1)))
-                        .accessibilityAddTraits(on ? .isSelected : [])
                     }
                 }
             }
         }
+    }
+
+    private func chip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.plain)
+            .font(.system(size: 12, weight: on ? .semibold : .regular))
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .foregroundStyle(on ? Glass.darkCanvas : Color.white.opacity(0.85))
+            .background(Capsule().fill(on ? Color.white : Color.white.opacity(0.1)))
+            .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func rotate(by degrees: Int) {

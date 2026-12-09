@@ -146,6 +146,11 @@ public final class RemoteVaultSource: WritableMediaSource, @unchecked Sendable {
 
     // MARK: - WritableMediaSource
 
+    public func originalData(for item: MediaItem) async throws -> Data {
+        if let cache { return try cache.decryptFile(path: item.url.path) }
+        return try await client.fileData(vaultID: vaultID, path: item.url.path)
+    }
+
     public func saveImage(_ imageData: Data, for item: MediaItem) async throws {
         // The server never overwrites, so write a hidden sibling and swap it
         // in. Should the final rename fail, the edit survives under that name.
