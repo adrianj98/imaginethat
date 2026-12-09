@@ -25,6 +25,11 @@ public class AppState: ObservableObject {
     @Published public private(set) var thumbnailRevisions: [MediaItem.ID: Int] = [:]
     /// Photos known to have saved edits, for the badge in the grid.
     @Published public private(set) var editedItems: Set<MediaItem.ID> = []
+    /// The file the user is being asked about deleting, or moving.
+    @Published public var pendingDelete: MediaItem?
+    @Published public var pendingMove: MediaItem?
+    /// The last file deleted or moved away, so the viewer knows why it changed.
+    private(set) var removedURL: URL?
     @Published public var viewMode: ViewMode = .grid
     @Published public var isLoading = false
     @Published public var errorMessage: String?
@@ -483,8 +488,10 @@ public class AppState: ObservableObject {
         guard let source = mediaSource as? WritableMediaSource else { return }
         Task {
             do {
+                // Already there.
+                guard !Self.isCurrentFolder(destinationPath, of: source) else { return }
                 try await source.moveItem(item, to: destinationPath)
-                self.loadMedia(from: mediaSource ?? source)
+                self.removeFromList(item)
             } catch {
                 self.errorMessage = error.localizedDescription
             }
@@ -523,11 +530,54 @@ public class AppState: ObservableObject {
         Task {
             do {
                 try await source.deleteItem(item)
-                self.loadMedia(from: mediaSource ?? source)
+                self.removeFromList(item)
             } catch {
                 self.errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Asks where to move `item`: any folder on this Mac for a plain folder's
+    /// file, otherwise one in the same vault or Drive.
+    public func requestMove(_ item: MediaItem) {
+        guard let source = mediaSource as? WritableMediaSource else { return }
+        guard let folder = source as? FolderSource else {
+            pendingMove = item
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = item.url.deletingLastPathComponent()
+        panel.prompt = "Move"
+        panel.message = "Choose where to move \(item.name)"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        do {
+            guard destination.standardizedFileURL != item.url.deletingLastPathComponent().standardizedFileURL else { return }
+            try folder.moveItem(item, toFolder: destination)
+            removeFromList(item)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Whether a move to `path` would leave a file where it is.
+    static func isCurrentFolder(_ path: String, of source: any MediaSource) -> Bool {
+        if source is GoogleDriveSource, path == "root", source.currentPath.isEmpty { return true }
+        let slash = CharacterSet(charactersIn: "/")
+        return path.trimmingCharacters(in: slash) == source.currentPath.trimmingCharacters(in: slash)
+    }
+
+    /// Takes a deleted or moved file off the list; the one after it is selected.
+    private func removeFromList(_ item: MediaItem) {
+        guard let i = mediaItems.firstIndex(where: { $0.url == item.url }) else { return }
+        dropPrefetched()
+        removedURL = item.url
+        mediaItems.remove(at: i)
+        let selected = min(i < selectedIndex ? selectedIndex - 1 : selectedIndex, max(mediaItems.count - 1, 0))
+        if selected != selectedIndex { selectedIndex = selected }
+        if mediaItems.isEmpty, viewMode == .detail { exitDetail() }
     }
 
     public func deleteSidebarFolder(_ sidebarItem: SidebarItem) {

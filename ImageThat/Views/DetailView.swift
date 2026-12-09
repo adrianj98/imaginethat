@@ -210,9 +210,11 @@ public struct DetailView: View {
             return .ignored
         }
         .onCopyCommand { copyItemProviders() }
-        .onChange(of: appState.selectedIndex) { _, _ in
+        // By file, not position: after a delete, the next file takes its place.
+        .onChange(of: appState.selectedItem?.url) { old, _ in
             endSelecting()
-            if keepsEditing {
+            let removed = isEditing && old != nil && old == appState.removedURL && appState.selectedItem?.mediaType == .image
+            if keepsEditing || removed {
                 editPreview.stop()
                 editedImage = nil
                 autoNote = nil
@@ -552,6 +554,8 @@ public struct DetailView: View {
             .padding(.horizontal, 4)
             .glassCapsule(dark: true)
 
+            fileButtons
+
             HStack(spacing: 2) {
                 GlassIconButton(systemImage: "pencil", help: "Edit — images only", dark: true) {
                     endSelecting()
@@ -573,6 +577,46 @@ public struct DetailView: View {
         .frame(height: 48)
     }
 
+    /// Move and Delete for the file on screen.
+    @ViewBuilder
+    private var fileButtons: some View {
+        if appState.isSourceWritable, let item = appState.selectedItem {
+            HStack(spacing: 2) {
+                GlassIconButton(systemImage: "folder", help: "Move to Folder", dark: true) { move(item) }
+                GlassIconButton(systemImage: "trash", help: "Delete (⌘⌫)", dark: true) { appState.pendingDelete = item }
+                    .keyboardShortcut(.delete, modifiers: .command)
+            }
+            .padding(.horizontal, 4)
+            .glassCapsule(dark: true)
+        }
+    }
+
+    /// Unsaved edits are saved first, so they go along.
+    private func move(_ item: MediaItem) {
+        guard isEditing, originalCG != nil, pipeline.hasUnsavedChanges else {
+            appState.requestMove(item)
+            return
+        }
+        guard let store = recipeStore else {
+            appState.errorMessage = "Edits can't be saved automatically here. Use Save Copy or Cancel first."
+            return
+        }
+        let recipe = pipeline.recipe
+        save {
+            do {
+                try await store.saveEditRecipe(recipe, for: item)
+                appState.invalidateThumbnail(for: item)
+                guard isEditing, appState.selectedItem?.url == item.url else { return }
+                savedRecipe = recipe.isIdentity ? nil : recipe
+                await showEdits(savedRecipe)
+                pipeline.begin(with: recipe)
+                appState.requestMove(item)
+            } catch {
+                appState.errorMessage = "Failed to save edits: \(error.localizedDescription)"
+            }
+        }
+    }
+
     private var editHeader: some View {
         HStack(spacing: 10) {
             HStack(spacing: 6) {
@@ -587,6 +631,8 @@ public struct DetailView: View {
             .glassCapsule(dark: true)
 
             Spacer(minLength: 0)
+
+            fileButtons
 
             HStack(spacing: 2) {
                 ForEach(EditMode.allCases, id: \.self) { mode in

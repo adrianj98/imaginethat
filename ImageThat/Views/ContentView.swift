@@ -37,6 +37,20 @@ public struct ContentView: View {
         }
         .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 350)
         .frame(minWidth: 800, minHeight: 600)
+        .alert("Delete “\(appState.pendingDelete?.name ?? "")”?", isPresented: Binding(
+            get: { appState.pendingDelete != nil },
+            set: { if !$0 { appState.pendingDelete = nil } }
+        ), presenting: appState.pendingDelete) { item in
+            Button("Delete", role: .destructive) { appState.deleteItem(item) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text(appState.mediaSource is FolderSource
+                 ? "It and any edits go to the Trash."
+                 : "It and any edits are deleted. This can't be undone.")
+        }
+        .sheet(item: $appState.pendingMove) { item in
+            if let source = appState.mediaSource { MoveSheet(item: item, source: source) }
+        }
         .overlay(alignment: .bottom) {
             CopyProgressCard(transfers: appState.transfers)
         }

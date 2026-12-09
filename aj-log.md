@@ -1055,3 +1055,9 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **What:** "My Presets" in the Adjust tab. "Save as Preset" names the current light, colour and look settings; a click applies them to any photo, leaving its sharpness, vignette, crop and rotation. Right-click updates or deletes one. Kept in `~/.imagethat/presets.json` (settings only, nothing from a photo), which is never written over if it can't be read.
 - **Not done:** Android doesn't have saved presets.
 - **Checked:** `make build`; no test suites run, at the user's request.
+
+## 2026-12-08 — Mac: delete and move files
+- **Why:** the user asked to be able to delete and move files. Delete was only in the grid's right-click menu, for vaults, without asking; moving was only by dragging.
+- **What:** Move and Delete buttons in the grid, the viewer and edit mode, and in the right-click menu, for any writable source. Delete (⌘⌫ in the viewer) always asks. From a plain folder, files now go to the Trash instead of being erased. Move picks a folder in the same vault or Drive (`Views/MoveSheet.swift`), or anywhere on the Mac for a plain folder, but not inside a vault's encrypted folder. The next file then shows, still in edit mode if editing; unsaved edits are saved before a move.
+- **Lists** drop the one file instead of reloading. The viewer follows the file rather than its position.
+- **Checked:** `make build`; no test suites run, at the user's request.

@@ -138,13 +138,27 @@ public final class FolderSource: WritableMediaSource, @unchecked Sendable {
     }
 
     public func deleteItem(_ item: MediaItem) async throws {
-        try FileManager.default.removeItem(at: item.url)
-        try? FileManager.default.removeItem(at: Self.sidecarURL(for: item.url))
+        // To the Trash, so a mistake can be put back.
+        try FileManager.default.trashItem(at: item.url, resultingItemURL: nil)
+        try? FileManager.default.trashItem(at: Self.sidecarURL(for: item.url), resultingItemURL: nil)
     }
 
     public func moveItem(_ item: MediaItem, to destinationPath: String) async throws {
-        let sourceFileName = item.url.lastPathComponent
-        let destinationURL = rootURL.appendingPathComponent(destinationPath).appendingPathComponent(sourceFileName)
+        try moveItem(item, toFolder: rootURL.appendingPathComponent(destinationPath))
+    }
+
+    /// Moves a file to any folder on this Mac; fails if its name is taken.
+    public func moveItem(_ item: MediaItem, toFolder folder: URL) throws {
+        // A plain file among a vault's encrypted ones would be neither private
+        // nor shown in the vault.
+        var dir = folder.standardizedFileURL
+        while dir.path != "/" {
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent("gocryptfs.conf").path) {
+                throw MoveIntoVaultError()
+            }
+            dir.deleteLastPathComponent()
+        }
+        let destinationURL = folder.appendingPathComponent(item.url.lastPathComponent)
         try FileManager.default.moveItem(at: item.url, to: destinationURL)
         // The edits go with the photo; a photo without any moves on its own.
         try? FileManager.default.moveItem(at: Self.sidecarURL(for: item.url), to: Self.sidecarURL(for: destinationURL))
@@ -202,5 +216,11 @@ extension FolderSource: EditRecipeStore {
             return
         }
         try recipe.encoded().write(to: url, options: .atomic)
+    }
+}
+
+struct MoveIntoVaultError: LocalizedError {
+    var errorDescription: String? {
+        "That folder is an encrypted vault. To add the file to it, drag the file onto the vault in the sidebar."
     }
 }

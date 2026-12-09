@@ -30,7 +30,7 @@ public struct BrowserView: View {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(visibleItems, id: \.item.id) { entry in
-                        ThumbnailCell(item: entry.item, index: entry.index, isInVault: appState.mediaSource is VaultSource)
+                        ThumbnailCell(item: entry.item, index: entry.index)
                             .onTapGesture(count: 2) {
                                 appState.enterDetail(at: entry.index)
                             }
@@ -129,6 +129,10 @@ public struct BrowserView: View {
                 if appState.mediaSource is WritableMediaSource {
                     GlassIconButton(systemImage: "square.and.arrow.down", help: "Import") { importFiles() }
                     GlassIconButton(systemImage: "folder.badge.plus", help: "New Folder") { showNewFolderDialog = true }
+                    if let item = appState.selectedItem {
+                        GlassIconButton(systemImage: "folder", help: "Move \(item.name)") { appState.requestMove(item) }
+                        GlassIconButton(systemImage: "trash", help: "Delete \(item.name)") { appState.pendingDelete = item }
+                    }
                 }
                 GlassIconButton(systemImage: "sidebar.right", help: showInfo ? "Hide Info" : "Show Info", isOn: showInfo) {
                     withAnimation(.easeOut(duration: 0.2)) { showInfo.toggle() }
@@ -178,7 +182,6 @@ public struct ThumbnailCell: View {
     @EnvironmentObject var appState: AppState
     public let item: MediaItem
     public let index: Int
-    public let isInVault: Bool
     @State private var thumbnail: NSImage?
     @State private var thumbnailLoadFailed = false
     @State private var lastItemID: MediaItem.ID?
@@ -186,10 +189,9 @@ public struct ThumbnailCell: View {
 
     private var isSelected: Bool { appState.selectedIndex == index }
 
-    public init(item: MediaItem, index: Int = 0, isInVault: Bool = false) {
+    public init(item: MediaItem, index: Int = 0) {
         self.item = item
         self.index = index
-        self.isInVault = isInVault
     }
 
     var cellContent: some View {
@@ -256,10 +258,9 @@ public struct ThumbnailCell: View {
                 }
                 .disabled(appState.isCaching(item))
             }
-            if isInVault {
-                Button("Delete", role: .destructive) {
-                    appState.deleteItem(item)
-                }
+            if appState.isSourceWritable {
+                Button("Move…") { appState.requestMove(item) }
+                Button("Delete…", role: .destructive) { appState.pendingDelete = item }
             }
         }
     }
