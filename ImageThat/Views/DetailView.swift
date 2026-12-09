@@ -207,7 +207,7 @@ public struct DetailView: View {
                 }
                 return .handled
             }
-            return .ignored
+            return appState.scoreKey(keyPress)
         }
         .onCopyCommand { copyItemProviders() }
         // By file, not position: after a delete, the next file takes its place.
@@ -499,6 +499,7 @@ public struct DetailView: View {
                     .fixedSize()
                     .help(showsOriginal ? "Show the edited photo" : "This photo has edits. Show the original")
                 }
+                scoreLabel
                 Text(appState.currentItemLabel)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
@@ -577,6 +578,17 @@ public struct DetailView: View {
         .frame(height: 48)
     }
 
+    @ViewBuilder
+    private var scoreLabel: some View {
+        if let item = appState.selectedItem, case let score = appState.tags(for: item).score, score > 0 {
+            Text(String(repeating: "★", count: score))
+                .font(.system(size: 12))
+                .foregroundStyle(.yellow)
+                .fixedSize()
+                .accessibilityLabel("Score \(score)")
+        }
+    }
+
     /// Move and Delete for the file on screen.
     @ViewBuilder
     private var fileButtons: some View {
@@ -623,6 +635,7 @@ public struct DetailView: View {
                 Text(appState.selectedItem?.name ?? "")
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
+                scoreLabel
                 if pipeline.hasUnsavedChanges {
                     Text("Edited").font(.system(size: 12)).foregroundStyle(Glass.edited).padding(.leading, 6)
                 }
@@ -745,9 +758,9 @@ public struct DetailView: View {
             .onEnded { value in
                 let threshold: CGFloat = 100
                 if value.translation.width > threshold {
-                    appState.navigatePrevious()
+                    step(-1)
                 } else if value.translation.width < -threshold {
-                    appState.navigateNext()
+                    step(1)
                 }
             }
     }
@@ -838,7 +851,8 @@ public struct DetailView: View {
     private func stepTarget(_ by: Int) -> Int? {
         var i = appState.selectedIndex + by
         while appState.mediaItems.indices.contains(i) {
-            if !isEditing || appState.mediaItems[i].mediaType == .image { return i }
+            let item = appState.mediaItems[i]
+            if !isEditing || item.mediaType == .image, appState.tagFilter.allows(appState.tags(for: item)) { return i }
             i += by
         }
         return nil

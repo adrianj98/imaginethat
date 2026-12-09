@@ -17,7 +17,12 @@ public struct BrowserView: View {
     /// Items matching the search, with their index in `appState.mediaItems`.
     private var visibleItems: [(index: Int, item: MediaItem)] {
         appState.mediaItems.enumerated()
-            .filter { searchText.isEmpty || $0.element.name.localizedCaseInsensitiveContains(searchText) }
+            .filter { entry in
+                let tags = appState.tags(for: entry.element)
+                guard appState.tagFilter.allows(tags) else { return false }
+                return searchText.isEmpty || entry.element.name.localizedCaseInsensitiveContains(searchText)
+                    || tags.labels.contains { $0.localizedCaseInsensitiveContains(searchText) }
+            }
             .map { (index: $0.offset, item: $0.element) }
     }
 
@@ -57,6 +62,14 @@ public struct BrowserView: View {
                 }
             }
 
+            if appState.tagFilter.isOn, visibleItems.isEmpty {
+                VStack(spacing: 10) {
+                    Text("No files match the filter").foregroundStyle(.secondary)
+                    Button("Clear Filter") { appState.tagFilter = TagFilter() }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
             header
                 .padding(.top, 16)
                 .padding(.leading, 16)
@@ -81,6 +94,7 @@ public struct BrowserView: View {
             appState.viewMode = .detail
             return .handled
         }
+        .onKeyPress(phases: .down) { appState.scoreKey($0) }
         .alert("New Folder", isPresented: $showNewFolderDialog) {
             TextField("Folder name", text: $newFolderName)
             Button("Create") {
@@ -126,6 +140,7 @@ public struct BrowserView: View {
             .glassCapsule()
 
             HStack(spacing: 2) {
+                if appState.canTag { filterMenu }
                 if appState.mediaSource is WritableMediaSource {
                     GlassIconButton(systemImage: "square.and.arrow.down", help: "Import") { importFiles() }
                     GlassIconButton(systemImage: "folder.badge.plus", help: "New Folder") { showNewFolderDialog = true }
@@ -143,6 +158,31 @@ public struct BrowserView: View {
             .glassCapsule()
         }
         .frame(height: 48)
+    }
+
+    private var filterMenu: some View {
+        Menu {
+            Picker("Score", selection: $appState.tagFilter.minScore) {
+                Text("Any Score").tag(0)
+                ForEach(1...5, id: \.self) { n in
+                    Text(String(repeating: "★", count: n) + (n < 5 ? " or more" : "")).tag(n)
+                }
+            }
+            .pickerStyle(.inline)
+            Picker("Label", selection: $appState.tagFilter.label) {
+                Text("Any Label").tag(String?.none)
+                ForEach(appState.knownLabels, id: \.self) { Text($0).tag(String?.some($0)) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: appState.tagFilter.isOn ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                .foregroundStyle(appState.tagFilter.isOn ? Color.accentColor : Color.primary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: 32, height: 32)
+        .help("Filter by score or label")
+        .accessibilityLabel("Filter by score or label")
     }
 
     private var breadcrumb: some View {
@@ -229,6 +269,21 @@ public struct ThumbnailCell: View {
                     .padding(10)
                     .help("Edited")
                     .accessibilityLabel("Edited")
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            let tags = appState.tags(for: item)
+            if !tags.isEmpty {
+                HStack(spacing: 4) {
+                    if tags.score > 0 { Label("\(tags.score)", systemImage: "star.fill").labelStyle(.titleAndIcon) }
+                    if !tags.labels.isEmpty { Image(systemName: "tag.fill") }
+                }
+                .font(.system(size: 10, weight: .bold))
+                .padding(.horizontal, 7)
+                .frame(height: 22)
+                .background(.regularMaterial, in: Capsule())
+                .padding(10)
+                .help(tags.labels.joined(separator: ", "))
             }
         }
         .overlay(alignment: .topTrailing) {

@@ -1061,3 +1061,11 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **What:** Move and Delete buttons in the grid, the viewer and edit mode, and in the right-click menu, for any writable source. Delete (⌘⌫ in the viewer) always asks. From a plain folder, files now go to the Trash instead of being erased. Move picks a folder in the same vault or Drive (`Views/MoveSheet.swift`), or anywhere on the Mac for a plain folder, but not inside a vault's encrypted folder. The next file then shows, still in edit mode if editing; unsaved edits are saved before a move.
 - **Lists** drop the one file instead of reloading. The viewer follows the file rather than its position.
 - **Checked:** `make build`; no test suites run, at the user's request.
+
+## 2026-12-08 — Mac: scores and labels
+- **Why:** the user asked to add their own labels and scores to files.
+- **What:** 1–5 stars and free-text labels on photos and videos, in the Info panel; keys 1–5 score the selected file (the same key again clears it). Badges in the grid, stars by the name in the viewer and edit mode, a filter menu by score or label that the viewer's arrows follow, and search that finds labels.
+- **Where:** `.imagethat-tags.json`, one hidden file per folder (encrypted in a vault), so a folder costs one read; a file per photo would have cost one each. Moving or deleting a file in the Mac app takes its entry along. Not for plain Google Drive folders.
+- **Safety:** every save re-reads the file and changes one entry. A file that can't be read is never written over; when none was found, the write must create it, so a network error can't wipe a folder's tags.
+- **Not done:** Android neither shows tags nor takes them along when it moves a file.
+- **Checked:** `make build`; no test suites run, at the user's request.

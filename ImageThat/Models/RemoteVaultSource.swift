@@ -299,3 +299,26 @@ extension RemoteVaultSource: EditRecipeStore {
                                 name: EditRecipe.sidecarName(for: item.name), data: recipe.encoded())
     }
 }
+
+// MARK: - Tags
+
+extension RemoteVaultSource: FileTagStore {
+    public func readTagFile(in folder: String) async throws -> Data? {
+        let path = join(folder, FolderTags.fileName)
+        guard await hasFile(path) else { return nil }
+        return try await client.fileData(vaultID: vaultID, path: path)
+    }
+
+    public func writeTagFile(_ data: Data, in folder: String, replacing: Bool) async throws {
+        guard replacing else {
+            return try await client.upload(vaultID: vaultID, directory: folder, name: FolderTags.fileName, data: data)
+        }
+        // The server never overwrites; as in saveImage, the new file is there
+        // before the old one goes.
+        let temp = ".imagethat-save-\(UUID().uuidString)-tags.json"
+        let path = join(folder, FolderTags.fileName)
+        try await client.upload(vaultID: vaultID, directory: folder, name: temp, data: data)
+        try await client.delete(vaultID: vaultID, path: path)
+        try await client.move(vaultID: vaultID, from: join(folder, temp), to: path)
+    }
+}

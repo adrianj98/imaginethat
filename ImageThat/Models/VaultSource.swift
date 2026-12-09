@@ -258,3 +258,24 @@ extension VaultSource: EditRecipeStore {
         try bridge.writeFile(path: path, data: recipe.encoded())
     }
 }
+
+// MARK: - Tags
+
+extension VaultSource: FileTagStore {
+    private func tagFile(_ folder: String) -> String {
+        folder.isEmpty ? FolderTags.fileName : "\(folder)/\(FolderTags.fileName)"
+    }
+
+    public func readTagFile(in folder: String) async throws -> Data? {
+        guard (try? bridge.fileSize(path: tagFile(folder))) != nil else { return nil }
+        return try readFileInChunks(path: tagFile(folder))
+    }
+
+    public func writeTagFile(_ data: Data, in folder: String, replacing: Bool) async throws {
+        guard !replacing else { return try bridge.writeFile(path: tagFile(folder), data: data) }
+        let writer = try bridge.createFile(path: tagFile(folder))
+        defer { writer.abort() }
+        try writer.write(data)
+        try writer.finish()
+    }
+}

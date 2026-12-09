@@ -25,6 +25,13 @@ public class AppState: ObservableObject {
     @Published public private(set) var thumbnailRevisions: [MediaItem.ID: Int] = [:]
     /// Photos known to have saved edits, for the badge in the grid.
     @Published public private(set) var editedItems: Set<MediaItem.ID> = []
+    /// The user's scores and labels for the files listed.
+    @Published public private(set) var tags: [URL: FileTags] = [:]
+    @Published public var tagFilter = TagFilter()
+    /// Tag changes are saved one after another.
+    private var tagWork: Task<Void, Never>?
+    private var tagsPending = 0
+    private weak var tagsSource: AnyObject?
     /// The file the user is being asked about deleting, or moving.
     @Published public var pendingDelete: MediaItem?
     @Published public var pendingMove: MediaItem?
@@ -490,8 +497,10 @@ public class AppState: ObservableObject {
             do {
                 // Already there.
                 guard !Self.isCurrentFolder(destinationPath, of: source) else { return }
+                await tagWork?.value
                 try await source.moveItem(item, to: destinationPath)
                 self.removeFromList(item)
+                if let store = source as? any FileTagStore { carryTags(of: item, from: store, to: store, destinationPath) }
             } catch {
                 self.errorMessage = error.localizedDescription
             }
@@ -529,8 +538,10 @@ public class AppState: ObservableObject {
         guard let source = mediaSource as? WritableMediaSource else { return }
         Task {
             do {
+                await tagWork?.value
                 try await source.deleteItem(item)
                 self.removeFromList(item)
+                if let store = source as? any FileTagStore { carryTags(of: item, from: store, to: nil, "") }
             } catch {
                 self.errorMessage = error.localizedDescription
             }
@@ -557,8 +568,109 @@ public class AppState: ObservableObject {
             guard destination.standardizedFileURL != item.url.deletingLastPathComponent().standardizedFileURL else { return }
             try folder.moveItem(item, toFolder: destination)
             removeFromList(item)
+            carryTags(of: item, from: folder, to: FolderSource(rootURL: destination), "")
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Scores and labels
+
+    public var canTag: Bool { isSourceWritable && mediaSource is any FileTagStore }
+
+    public func tags(for item: MediaItem) -> FileTags { tags[item.url] ?? FileTags() }
+
+    /// Every label used in this folder.
+    public var knownLabels: [String] {
+        var seen = Set<String>()
+        return tags.values.flatMap(\.labels).filter { seen.insert($0.lowercased()).inserted }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    /// Scores a file 1…5; its score again takes the score away.
+    public func toggleScore(_ score: Int, for item: MediaItem) {
+        let new = tags(for: item).score == score ? 0 : score
+        updateTags(of: item) { $0.score = new }
+    }
+
+    public func addLabel(_ label: String, to item: MediaItem) {
+        let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return }
+        updateTags(of: item) { if !$0.has(label) { $0.labels.append(label) } }
+    }
+
+    public func removeLabel(_ label: String, from item: MediaItem) {
+        updateTags(of: item) { $0.labels.removeAll { $0 == label } }
+    }
+
+    /// Shown at once, then saved onto what the folder's file holds by then.
+    private func updateTags(of item: MediaItem, _ change: @escaping @Sendable (inout FileTags) -> Void) {
+        guard canTag, let source = mediaSource, let store = source as? any FileTagStore else { return }
+        var shown = tags(for: item)
+        change(&shown)
+        tags[item.url] = shown
+        let folder = source.currentPath
+        queueTagWork {
+            do {
+                let saved = try await store.updateTags(of: item.name, in: folder, change)
+                if self.tagsPending == 1, self.isShowing(source) { self.tags[item.url] = saved }
+            } catch {
+                self.errorMessage = "Couldn't save the score or labels: \(error.localizedDescription)"
+                if self.isShowing(source) { self.loadTags(from: source) }
+            }
+        }
+    }
+
+    /// Takes a moved file's tags along, or drops a deleted one's.
+    private func carryTags(of item: MediaItem, from: any FileTagStore, to: (any FileTagStore)?, _ folder: String) {
+        tags[item.url] = nil
+        let oldFolder = from.currentPath
+        queueTagWork {
+            do {
+                let moved = try await from.loadTags(in: oldFolder).files[item.name]
+                guard let moved else { return }
+                if let to { try await to.updateTags(of: item.name, in: folder) { $0 = moved } }
+                try await from.updateTags(of: item.name, in: oldFolder) { $0 = FileTags() }
+            } catch {
+                // A deleted file's leftover tags do no harm.
+                if to != nil { self.errorMessage = "The file was moved, but not its score and labels: \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    private func queueTagWork(_ work: @escaping @MainActor () async -> Void) {
+        let previous = tagWork
+        tagsPending += 1
+        tagWork = Task {
+            await previous?.value
+            await work()
+            tagsPending -= 1
+        }
+    }
+
+    private func isShowing(_ source: any MediaSource) -> Bool {
+        tagsSource === (source as AnyObject)
+    }
+
+    private func loadTags(from source: any MediaSource) {
+        let same = isShowing(source)
+        tagsSource = source as AnyObject
+        if !same {
+            tags = [:]
+            tagFilter = TagFilter()
+        }
+        guard let store = source as? any FileTagStore else { return }
+        let items = mediaItems
+        Task {
+            var found = FolderTags()
+            repeat {
+                await tagWork?.value
+                guard let loaded = try? await store.loadTags(in: source.currentPath) else { return }
+                found = loaded
+            } while tagsPending > 0
+            guard isShowing(source) else { return }
+            tags = Dictionary(items.compactMap { item in found.files[item.name].map { (item.url, $0) } },
+                              uniquingKeysWith: { a, _ in a })
         }
     }
 
@@ -888,6 +1000,7 @@ public class AppState: ObservableObject {
                 // Only apply results if this is still the current load
                 guard myGeneration == self.loadGeneration else { return }
                 self.mediaItems = items
+                self.loadTags(from: source)
 
                 // Resolve pending selection if set
                 if let name = self.pendingSelectionName,

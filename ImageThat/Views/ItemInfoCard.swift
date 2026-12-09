@@ -53,6 +53,8 @@ struct ItemInfoCard: View {
             }
             .font(.system(size: 12))
 
+            if appState.canTag { TagEditor(item: item, dark: dark) }
+
             if item.mediaType == .image {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
