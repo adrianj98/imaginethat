@@ -33,6 +33,9 @@ public enum AppPaths {
     /// a look in the edit panel.
     public static let looksDir: URL = ensureDir(root.appendingPathComponent("looks", isDirectory: true))
 
+    /// `~/.imagethat/presets.json` — the user's own colour presets.
+    public static let presetsFile: URL = root.appendingPathComponent("presets.json")
+
     private static func ensureDir(_ url: URL) -> URL {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

@@ -40,6 +40,9 @@ struct EditPanelView: View {
     var isAutoRunning = false
     /// Said under the Auto button, e.g. when there was nothing to correct.
     var autoNote: String? = nil
+    @ObservedObject private var myPresets = PresetLibrary.shared
+    @State private var isNamingPreset = false
+    @State private var presetName = ""
     @State private var looks: [Look] = LookLibrary.shared.looks
     @State private var lookProblems: [String] = LookLibrary.shared.problems
 
@@ -113,6 +116,7 @@ struct EditPanelView: View {
                     }
                 }
             }
+            myPresetsSection
             SectionHeading(title: "Light")
             slider("Exposure", value: $pipeline.exposure, range: -2...2, display: { $0 * 50 })
             slider("Brightness", value: $pipeline.brightness, range: -1...1, display: { $0 * 100 })
@@ -127,6 +131,45 @@ struct EditPanelView: View {
             SectionHeading(title: "Detail")
             slider("Sharpness", value: $pipeline.sharpness, range: 0...1, display: { $0 * 100 })
             slider("Vignette", value: $pipeline.vignette, range: 0...1, display: { $0 * 100 })
+        }
+    }
+
+    private var myPresetsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeading(title: "My Presets")
+            if !myPresets.presets.isEmpty {
+                FlowLayout(spacing: 6) {
+                    let current = pipeline.recipe
+                    ForEach(myPresets.presets) { preset in
+                        let applied = current.withColor(of: preset.recipe)
+                        chip(preset.name, on: applied == current) { pipeline.recipe = applied }
+                            .help("Right-click to update or delete")
+                            .contextMenu {
+                                Button("Update to Current Settings") { myPresets.save(preset.name, pipeline.recipe) }
+                                Button("Delete", role: .destructive) { myPresets.delete(preset) }
+                            }
+                    }
+                }
+            }
+            Button {
+                presetName = ""
+                isNamingPreset = true
+            } label: {
+                Label("Save as Preset", systemImage: "plus").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(PillButtonStyle(dark: true, height: 32))
+            .disabled(EditRecipe().withColor(of: pipeline.recipe).isIdentity)
+            .help("Keep these light, colour and look settings to use on other photos")
+            if let problem = myPresets.problem {
+                Text(problem).font(.system(size: 11)).foregroundStyle(.orange)
+            }
+        }
+        .alert("Save as Preset", isPresented: $isNamingPreset) {
+            TextField("Name", text: $presetName)
+            Button("Save") { myPresets.save(presetName, pipeline.recipe) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Keeps the light, colour and look settings. A preset with the same name is replaced.")
         }
     }
 

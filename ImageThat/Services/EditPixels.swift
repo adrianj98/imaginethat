@@ -94,7 +94,7 @@ public final class EditPixels: @unchecked Sendable {
 }
 
 /// A one-tap colour correction, applied to a recipe.
-public struct EditPreset: Decodable, Identifiable, Sendable {
+public struct EditPreset: Codable, Identifiable, Sendable {
     public let name: String
     /// The recipe with the preset's light and colour; everything else is kept.
     public let recipe: EditRecipe

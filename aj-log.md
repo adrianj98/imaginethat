@@ -1049,3 +1049,9 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **What:** in edit mode the arrow keys and on-screen arrows save the edits beside the photo (as Save does; the original is untouched), then open the next photo in the same tab. Videos are skipped. If saving fails, or the source can't keep edits, it stays on the photo and says so. The panel is off until the next photo and its own edits have loaded.
 - **Preloads** are dropped when a photo's edits are saved: one started earlier could otherwise bring back the old edits, to be saved over the new ones.
 - **Checked:** `make build`; no test suites run, at the user's request.
+
+## 2026-12-08 — Mac: save your own colour presets
+- **Why:** the user asked to be able to save colorization presets.
+- **What:** "My Presets" in the Adjust tab. "Save as Preset" names the current light, colour and look settings; a click applies them to any photo, leaving its sharpness, vignette, crop and rotation. Right-click updates or deletes one. Kept in `~/.imagethat/presets.json` (settings only, nothing from a photo), which is never written over if it can't be read.
+- **Not done:** Android doesn't have saved presets.
+- **Checked:** `make build`; no test suites run, at the user's request.

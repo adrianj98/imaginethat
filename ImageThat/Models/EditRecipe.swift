@@ -53,6 +53,18 @@ public struct EditRecipe: Codable, Equatable, Sendable {
         return plain == EditRecipe()
     }
 
+    /// This recipe with another's light, colour and look; its detail, rotation
+    /// and crop stay.
+    public func withColor(of other: EditRecipe) -> EditRecipe {
+        var r = other
+        r.version = version
+        r.sharpness = sharpness
+        r.vignette = vignette
+        r.rotation = rotation
+        r.crop = crop
+        return r
+    }
+
     /// The hidden file beside `fileName` that holds its recipe. The leading dot
     /// keeps it out of every listing (Mac, Android, the web server).
     public static func sidecarName(for fileName: String) -> String {
