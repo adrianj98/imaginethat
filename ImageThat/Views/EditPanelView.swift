@@ -35,6 +35,11 @@ struct EditPanelView: View {
     let isSourceWritable: Bool
     /// The source can keep edits beside the photo (an edit recipe).
     let keepsEdits: Bool
+    /// Sets the light and colour sliders to macOS's suggested correction.
+    var onAuto: (() -> Void)? = nil
+    var isAutoRunning = false
+    /// Said under the Auto button, e.g. when there was nothing to correct.
+    var autoNote: String? = nil
     @State private var looks: [Look] = LookLibrary.shared.looks
     @State private var lookProblems: [String] = LookLibrary.shared.problems
 
@@ -78,6 +83,27 @@ struct EditPanelView: View {
 
     private var adjustSection: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if let onAuto {
+                VStack(alignment: .leading, spacing: 6) {
+                    Button(action: onAuto) {
+                        HStack(spacing: 8) {
+                            if isAutoRunning {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "wand.and.stars")
+                            }
+                            Text("Auto")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(PillButtonStyle(dark: true, height: 34))
+                    .disabled(isAutoRunning)
+                    .help("Let macOS correct light and colour; it sets the sliders below, so you can adjust or reset it")
+                    if let autoNote {
+                        Text(autoNote).font(.system(size: 11)).foregroundStyle(Glass.label)
+                    }
+                }
+            }
             SectionHeading(title: "Light")
             slider("Exposure", value: $pipeline.exposure, range: -2...2, display: { $0 * 50 })
             slider("Brightness", value: $pipeline.brightness, range: -1...1, display: { $0 * 100 })
