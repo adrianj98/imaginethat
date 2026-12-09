@@ -1021,3 +1021,12 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Thumbnails:** the Mac grid draws a photo's saved edits over the cached original preview, and redraws after Save or Replace. Go-made previews are turned upright (`edit.Orientation`); the cache key changed so old sideways ones aren't used.
 - **Speed:** the colour table's slow powers are worked out per channel (3×65, not 65³), and photos without sharpening or vignette take a shorter path.
 - **Checked:** `go vet`, `make build`. The test suites were not run, at the user's request; speed not measured.
+
+## 2026-12-08 — Colour-correction presets; the Android editor finished
+- **Why:** the user asked for colour-correction presets, and to finish what the Go conversion left undone.
+- **Presets** (`core/edit/preset.go`, shared): Too yellow, Too blue, Too green, Too pink, Too dark, Too bright, Backlit, Hazy, Faded, Too vivid, Underwater, and None. Each replaces the light and colour sliders, which stay adjustable; look, detail, rotation and crop are kept. Mac: under "Fix" in Adjust. Android: a row under Auto. The strengths are first guesses.
+- **Android thumbnails** show saved edits. Each photo tile now looks for an edits file, one more read per tile.
+- **Android looks:** "Add .cube looks" copies files into the app (`media/Looks.kt`), under the Mac's ids, so a look on both shows on both. A recipe can only name a file in that folder.
+- **Android, over 24 MP:** exported at full size, read in bands (`PhotoEditor.ofLarge`); refused only when free memory is short.
+- **Android crop and zoom:** drag corners, edges or the whole crop; pinch, double-tap and drag to zoom while adjusting.
+- **Checked:** `make build`, `make android-aar`, `make android-debug`. No test suites run, at the user's request.

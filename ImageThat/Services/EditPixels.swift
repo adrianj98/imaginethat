@@ -88,8 +88,24 @@ public final class EditPixels: @unchecked Sendable {
         return try? EditRecipe.decode(Data(String(cString: out).utf8))
     }
 
-    private static func json(_ recipe: EditRecipe) -> String? {
+    fileprivate static func json(_ recipe: EditRecipe) -> String? {
         (try? recipe.encoded()).map { String(decoding: $0, as: UTF8.self) }
+    }
+}
+
+/// A one-tap colour correction, applied to a recipe.
+public struct EditPreset: Decodable, Identifiable, Sendable {
+    public let name: String
+    /// The recipe with the preset's light and colour; everything else is kept.
+    public let recipe: EditRecipe
+    public var id: String { name }
+
+    /// The engine's presets (core/edit/preset.go), applied to `recipe`.
+    public static func all(for recipe: EditRecipe) -> [EditPreset] {
+        guard let json = EditPixels.json(recipe),
+              let out = json.withCString({ GocryptfsEditPresets(UnsafeMutablePointer(mutating: $0)) }) else { return [] }
+        defer { free(out) }
+        return (try? JSONDecoder().decode([EditPreset].self, from: Data(String(cString: out).utf8))) ?? []
     }
 }
 

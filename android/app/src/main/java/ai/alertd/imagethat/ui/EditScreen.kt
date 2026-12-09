@@ -8,18 +8,28 @@ import ai.alertd.imagethat.data.loadRecipe
 import ai.alertd.imagethat.data.replacePhoto
 import ai.alertd.imagethat.data.saveEditedCopy
 import ai.alertd.imagethat.data.saveRecipe
+import ai.alertd.imagethat.media.Looks
 import ai.alertd.imagethat.media.PhotoEditor
 import ai.alertd.imagethat.ui.components.AppIcons
 import ai.alertd.imagethat.ui.components.DialogButton
 import ai.alertd.imagethat.ui.components.RoundIconButton
 import ai.alertd.imagethat.ui.theme.Palette
+import android.app.ActivityManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
 import android.graphics.Matrix
 import androidx.activity.compose.BackHandler
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +42,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -48,31 +57,42 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import coil3.SingletonImageLoader
+import java.io.IOException
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
-import kotlin.math.roundToInt
+import mobile.Mobile
 
 /** Formats that can be opened for editing: not GIF, which would lose its animation. */
 internal fun canEdit(item: Item): Boolean =
@@ -154,6 +174,8 @@ fun EditScreen(session: Session, sourceId: String, source: VaultSource, item: It
     var menu by remember { mutableStateOf(false) }
     var confirmReplace by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
+    var looks by remember { mutableStateOf(LOOKS + Looks.list(context)) }
+    var zoom by remember { mutableStateOf(Zoom()) }
 
     fun describe(e: Throwable): String = when (e) {
         is SourceError.Locked -> {
@@ -183,7 +205,11 @@ fun EditScreen(session: Session, sourceId: String, source: VaultSource, item: It
         }
         val ed = editor ?: return@LaunchedEffect
         // Only the newest settings matter: those passed while a render runs are skipped.
-        snapshotFlow { recipe to (tab == EditTab.CROP) }.conflate().collect { (r, wholeFrame) ->
+        snapshotFlow {
+            val cropping = tab == EditTab.CROP
+            // The crop editor draws the crop itself.
+            Triple(if (cropping) recipe.copy(crop = null) else recipe, cropping, looks)
+        }.conflate().collect { (r, wholeFrame) ->
             try {
                 preview = withContext(Dispatchers.Default) { ed.render(r, wholeFrame) }
             } catch (e: CancellationException) {
@@ -220,9 +246,27 @@ fun EditScreen(session: Session, sourceId: String, source: VaultSource, item: It
     suspend fun export(format: String): ByteArray = withContext(Dispatchers.IO) {
         val bytes = readImage(source, item)
         val size = imageBounds(bytes)
-        // Never quietly save fewer pixels than the original has.
-        if (copySampleSize(size.width, size.height) > 1) throw IOException("This photo is too large to export on this phone. Save keeps your edits with the original.")
-        openEditor(bytes, 1).use { it.export(recipe, format, bytes) }
+        val large = copySampleSize(size.width, size.height) > 1
+        if (large) {
+            // Twice the pixels: the photo, and the edited photo. Running out would end the app.
+            val memory = ActivityManager.MemoryInfo()
+            context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+            if (memory.availMem - memory.threshold < size.width.toLong() * size.height * 4 * 5 / 2) {
+                throw IOException("There isn't enough free memory to export a photo this large. Save keeps your edits with the original.")
+            }
+        }
+        val full = if (large) PhotoEditor.ofLarge(bytes, exifDegrees(bytes)) else openEditor(bytes, 1)
+        full.use { it.export(recipe, format, bytes) }
+    }
+
+    val addLooks = rememberPickerLauncher(session, ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) run {
+            try {
+                withContext(Dispatchers.IO) { uris.forEach { Looks.add(context, it) } }
+            } finally {
+                looks = LOOKS + Looks.list(context)
+            }
+        }
     }
 
     fun close() {
@@ -241,7 +285,12 @@ fun EditScreen(session: Session, sourceId: String, source: VaultSource, item: It
             val ready = editor != null && !busy
             DialogButton("Reset", { recipe = EditRecipe(); note = null }, Modifier.testTag("edit-reset"), enabled = ready && !recipe.isIdentity, emphasized = false)
             DialogButton(
-                "Save", { run { source.saveRecipe(item.path, recipe); onDone(true) } },
+                "Save", { run {
+                    source.saveRecipe(item.path, recipe)
+                    // Thumbnails without these edits.
+                    SingletonImageLoader.get(context).memoryCache?.clear()
+                    onDone(true)
+                } },
                 Modifier.testTag("edit-save"), enabled = ready && recipe != saved,
             )
             Box {
@@ -272,11 +321,20 @@ fun EditScreen(session: Session, sourceId: String, source: VaultSource, item: It
         }
 
         var frame by remember { mutableStateOf(IntSize.Zero) }
-        Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { frame = it }, contentAlignment = Alignment.Center) {
+        val cropping = tab == EditTab.CROP
+        Box(
+            // While cropping, room beside the photo: a drag from the screen's edge is Android's Back.
+            Modifier.weight(1f).fillMaxWidth().clipToBounds().padding(if (cropping) 28.dp else 0.dp).onSizeChanged { frame = it },
+            contentAlignment = Alignment.Center,
+        ) {
             val shown = preview
             if (shown != null) {
-                Image(shown.asImageBitmap(), item.name, Modifier.fillMaxSize().testTag("edit-preview"), contentScale = ContentScale.Fit)
-                if (tab == EditTab.CROP && !busy) CropOverlay(recipe, IntSize(shown.width, shown.height), frame) { recipe = recipe.copy(crop = it) }
+                Image(
+                    shown.asImageBitmap(), item.name,
+                    (if (cropping) Modifier else Modifier.zoomable({ zoom }) { zoom = it }).fillMaxSize().testTag("edit-preview"),
+                    contentScale = ContentScale.Fit,
+                )
+                if (cropping && !busy) CropOverlay(recipe, IntSize(shown.width, shown.height), frame) { recipe = recipe.copy(crop = it) }
             }
             if (busy || (shown == null && failure == null)) CircularProgressIndicator(color = Palette.Accent)
             failure?.let { Text(it, Modifier.padding(32.dp).testTag("edit-error"), color = Palette.TextSecondary) }
@@ -286,7 +344,7 @@ fun EditScreen(session: Session, sourceId: String, source: VaultSource, item: It
             note?.let { Text(it, Modifier.padding(8.dp).testTag("edit-note"), color = Palette.Accent, style = MaterialTheme.typography.bodySmall) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 EditTab.entries.forEach { t ->
-                    DialogButton(t.label, { tab = t }, Modifier.testTag("edit-tab-${t.label}"), emphasized = t == tab)
+                    DialogButton(t.label, { tab = t; zoom = Zoom() }, Modifier.testTag("edit-tab-${t.label}"), emphasized = t == tab)
                 }
             }
             val ready = editor != null && !busy
@@ -303,18 +361,25 @@ fun EditScreen(session: Session, sourceId: String, source: VaultSource, item: It
                             },
                             Modifier.testTag("edit-auto"), enabled = ready,
                         )
+                        val presets = remember(recipe) { EditRecipe.presets(Mobile.editPresets(recipe.encoded())) }
+                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            presets.forEach { p ->
+                                DialogButton(p.name, { recipe = p.recipe; note = null }, Modifier.testTag("edit-preset-${p.name}"), enabled = ready, emphasized = p.recipe == recipe)
+                            }
+                        }
                         CONTROLS.forEach { c ->
                             EditSlider(c.label, c.get(recipe), c.min, c.max, c.neutral, ready) { recipe = c.set(recipe, it) }
                         }
                     }
                     EditTab.LOOKS -> {
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            LOOKS.forEach { (id, name) ->
+                            looks.forEach { (id, name) ->
                                 DialogButton(name, { recipe = recipe.copy(look = id, lookAmount = 1f) }, Modifier.testTag("edit-look-$name"), enabled = ready, emphasized = recipe.look == id)
                             }
                         }
+                        DialogButton("Add .cube looks", { addLooks(arrayOf("*/*")) }, Modifier.testTag("edit-look-add"), enabled = ready)
                         val look = recipe.look
-                        if (look != null && LOOKS.none { it.first == look }) {
+                        if (look != null && looks.none { it.first == look }) {
                             Text(
                                 "This photo uses the look “${look.removePrefix("file:")}”, which isn't on this phone. It's kept, but not shown here.",
                                 color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall,
@@ -324,7 +389,7 @@ fun EditScreen(session: Session, sourceId: String, source: VaultSource, item: It
                         }
                     }
                     EditTab.CROP -> {
-                        Text("Drag on the photo to choose the part to keep.", color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                        Text("Drag the corners or edges, or drag inside to move the crop.", color = Palette.TextSecondary, style = MaterialTheme.typography.bodySmall)
                         Row {
                             DialogButton("Rotate", { recipe = recipe.turned() }, Modifier.testTag("edit-rotate"), enabled = ready)
                             DialogButton("Clear crop", { recipe = recipe.copy(crop = null) }, Modifier.testTag("edit-crop-clear"), enabled = ready && recipe.crop != null)
@@ -386,17 +451,123 @@ private fun CropOverlay(recipe: EditRecipe, picture: IntSize, frame: IntSize, on
     val h = picture.height * fit
     val left = (frame.width - w) / 2
     val top = (frame.height - h) / 2
-    val shown = recipe.crop?.let { (at, size) ->
-        Rect(left + at[0] * w, top + at[1] * h, left + (at[0] + size[0]) * w, top + (at[1] + size[1]) * h)
+    val photo = Rect(left, top, left + w, top + h)
+    val shown = cropRect(recipe.crop, photo)
+    val cropNow by rememberUpdatedState(recipe.crop)
+    val photoNow by rememberUpdatedState(photo)
+    val set by rememberUpdatedState(onCrop)
+    Canvas(
+        Modifier.fillMaxSize().testTag("edit-crop-area")
+            .semantics { stateDescription = recipe.crop?.let { "Cropped" } ?: "Not cropped" }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    val area = photoNow
+                    val begin = cropRect(cropNow, area)
+                    val grip = cropGrip(down.position, begin, 32.dp.toPx(), cropNow != null)
+                    var moved = false
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val finger = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        ev.changes.forEach { it.consume() }
+                        if ((finger.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
+                        if (moved) {
+                            val crop = cropFractions(dragCrop(begin, area, grip, down.position, finger.position), area)
+                            if (crop != null) set(crop.takeUnless { it[1][0] > 0.999f && it[1][1] > 0.999f })
+                        }
+                        if (!finger.pressed) break
+                    }
+                }
+            },
+    ) {
+        val dim = Color.Black.copy(alpha = 0.55f)
+        val r = shown
+        drawRect(dim, photo.topLeft, Size(photo.width, r.top - photo.top))
+        drawRect(dim, Offset(photo.left, r.bottom), Size(photo.width, photo.bottom - r.bottom))
+        drawRect(dim, Offset(photo.left, r.top), Size(r.left - photo.left, r.height))
+        drawRect(dim, Offset(r.right, r.top), Size(photo.right - r.right, r.height))
+        for (i in 1..2) {
+            val x = r.left + r.width * i / 3
+            val y = r.top + r.height * i / 3
+            drawLine(Color.White.copy(alpha = 0.4f), Offset(x, r.top), Offset(x, r.bottom), 1.dp.toPx())
+            drawLine(Color.White.copy(alpha = 0.4f), Offset(r.left, y), Offset(r.right, y), 1.dp.toPx())
+        }
+        drawRect(Color.White, r.topLeft, r.size, style = Stroke(1.5.dp.toPx()))
+        val arm = minOf(20.dp.toPx(), r.width / 3, r.height / 3)
+        for ((x, dx) in listOf(r.left to arm, r.right to -arm)) {
+            for ((y, dy) in listOf(r.top to arm, r.bottom to -arm)) {
+                drawLine(Color.White, Offset(x, y), Offset(x + dx, y), 4.dp.toPx(), StrokeCap.Round)
+                drawLine(Color.White, Offset(x, y), Offset(x, y + dy), 4.dp.toPx(), StrokeCap.Round)
+            }
+        }
     }
-    SelectionOverlay(
-        shown,
-        { r ->
-            onCrop(
-                r?.let { cropFractions(it, Rect(left, top, left + w, top + h)) },
-            )
-        },
-        Modifier.fillMaxSize().testTag("edit-crop-area"),
+}
+
+/** Pinch, double-tap and, zoomed in, drag. */
+private fun Modifier.zoomable(zoom: () -> Zoom, onZoom: (Zoom) -> Unit): Modifier = this
+    .pointerInput(Unit) {
+        detectTapGestures(onDoubleTap = { tap -> onZoom(zoom().toggled(tap - Offset(size.width / 2f, size.height / 2f), size)) })
+    }
+    .pointerInput(Unit) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            do {
+                val ev = awaitPointerEvent()
+                if (ev.changes.size > 1 || zoom().isZoomed) {
+                    onZoom(zoom().transformed(ev.calculateZoom(), ev.calculatePan(), size))
+                    ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                }
+            } while (ev.changes.any { it.pressed })
+        }
+    }
+    .graphicsLayer {
+        val z = zoom()
+        scaleX = z.scale
+        scaleY = z.scale
+        translationX = z.offset.x
+        translationY = z.offset.y
+    }
+
+/** A recipe's [crop] on screen; all of the [photo] when there is none. */
+internal fun cropRect(crop: List<List<Float>>?, photo: Rect): Rect {
+    val (at, size) = crop ?: return photo
+    val left = photo.left + at[0] * photo.width
+    val top = photo.top + at[1] * photo.height
+    return Rect(left, top, left + size[0] * photo.width, top + size[1] * photo.height)
+}
+
+/** Which edges of the crop a drag moves; all four move it whole. */
+internal data class CropGrip(val left: Boolean, val top: Boolean, val right: Boolean, val bottom: Boolean)
+
+/** What a touch at [p] takes hold of; null starts a new crop there. */
+internal fun cropGrip(p: Offset, crop: Rect, reach: Float, cropped: Boolean): CropGrip? {
+    if (!crop.inflate(reach).contains(p)) return null
+    // Inside a small crop, leave room to move it.
+    val x = minOf(reach, crop.width / 3)
+    val y = minOf(reach, crop.height / 3)
+    val g = CropGrip(p.x < crop.left + x, p.y < crop.top + y, p.x > crop.right - x, p.y > crop.bottom - y)
+    if (g.left || g.top || g.right || g.bottom) return g
+    return if (cropped) CropGrip(true, true, true, true) else null
+}
+
+/** The crop, [begin] when the drag began at [from], now that it is at [to]. */
+internal fun dragCrop(begin: Rect, photo: Rect, grip: CropGrip?, from: Offset, to: Offset): Rect {
+    fun limit(v: Float, lo: Float, hi: Float) = maxOf(lo, minOf(hi, v))
+    if (grip == null) return Rect(minOf(from.x, to.x), minOf(from.y, to.y), maxOf(from.x, to.x), maxOf(from.y, to.y))
+    val d = to - from
+    if (grip == CropGrip(true, true, true, true)) {
+        return begin.translate(
+            limit(d.x, photo.left - begin.left, photo.right - begin.right), limit(d.y, photo.top - begin.top, photo.bottom - begin.bottom),
+        )
+    }
+    val minW = minOf(photo.width * 0.05f, begin.width)
+    val minH = minOf(photo.height * 0.05f, begin.height)
+    return Rect(
+        if (grip.left) limit(begin.left + d.x, photo.left, begin.right - minW) else begin.left,
+        if (grip.top) limit(begin.top + d.y, photo.top, begin.bottom - minH) else begin.top,
+        if (grip.right) limit(begin.right + d.x, begin.left + minW, photo.right) else begin.right,
+        if (grip.bottom) limit(begin.bottom + d.y, begin.top + minH, photo.bottom) else begin.bottom,
     )
 }
 

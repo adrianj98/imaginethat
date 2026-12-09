@@ -8,8 +8,11 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/adrianm/imagethat/core/edit"
 )
@@ -63,10 +66,56 @@ func (e *Editor) render(recipeJSON string, skipCrop bool) (*image.NRGBA, error) 
 	if r.Look != nil {
 		id = *r.Look
 	}
-	if id != e.lookID {
-		e.lookID, e.look = id, edit.BuiltInLook(id)
+	// One that wasn't there may have been added since.
+	if id != e.lookID || e.look == nil {
+		e.lookID, e.look = id, findLook(id)
 	}
 	return edit.Render(e.src, r, edit.Options{Look: e.look, SkipCrop: skipCrop}), nil
+}
+
+var looksDir atomic.Pointer[string]
+
+// SetLooksDir says where the user's .cube looks are kept.
+func SetLooksDir(dir string) { looksDir.Store(&dir) }
+
+// CheckLook fails when data isn't a .cube look that can be used.
+func CheckLook(data []byte) error {
+	_, err := edit.ParseCube(bytes.NewReader(data))
+	return err
+}
+
+// findLook returns the look with a recipe's id, or nil. A "file:" id comes
+// from a file anyone may have written, so it names only a file in looksDir.
+func findLook(id string) *edit.Cube {
+	name, ok := strings.CutPrefix(id, "file:")
+	if !ok {
+		return edit.BuiltInLook(id)
+	}
+	dir := looksDir.Load()
+	if dir == nil || name != filepath.Base(name) || !strings.EqualFold(filepath.Ext(name), ".cube") {
+		return nil
+	}
+	f, err := os.Open(filepath.Join(*dir, name))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	c, err := edit.ParseCube(f)
+	if err != nil {
+		return nil
+	}
+	return c
+}
+
+// EditPresets returns every colour-correction preset applied to a recipe, as
+// JSON: [{"name": ..., "recipe": ...}].
+func EditPresets(recipeJSON string) (string, error) {
+	r, err := edit.ParseRecipe([]byte(recipeJSON))
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(edit.Presets(r))
+	return string(b), err
 }
 
 // Render draws the photo with a recipe, for the screen. skipCrop shows all of

@@ -35,7 +35,7 @@ struct EditPanelView: View {
     let isSourceWritable: Bool
     /// The source can keep edits beside the photo (an edit recipe).
     let keepsEdits: Bool
-    /// Sets the light and colour sliders to macOS's suggested correction.
+    /// Sets the light and colour sliders to suit the photo.
     var onAuto: (() -> Void)? = nil
     var isAutoRunning = false
     /// Said under the Auto button, e.g. when there was nothing to correct.
@@ -98,9 +98,18 @@ struct EditPanelView: View {
                     }
                     .buttonStyle(PillButtonStyle(dark: true, height: 34))
                     .disabled(isAutoRunning)
-                    .help("Let macOS correct light and colour; it sets the sliders below, so you can adjust or reset it")
+                    .help("Correct light and colour; it sets the sliders below, so you can adjust or reset it")
                     if let autoNote {
                         Text(autoNote).font(.system(size: 11)).foregroundStyle(Glass.label)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeading(title: "Fix")
+                FlowLayout(spacing: 6) {
+                    let current = pipeline.recipe
+                    ForEach(EditPreset.all(for: current)) { preset in
+                        chip(preset.name, on: preset.recipe == current) { pipeline.recipe = preset.recipe }
                     }
                 }
             }
@@ -215,21 +224,25 @@ struct EditPanelView: View {
                 FlowLayout(spacing: 6) {
                     ForEach(CropAspect.allCases, id: \.self) { option in
                         let on = option == aspect
-                        Button(option.rawValue) {
+                        chip(option.rawValue, on: on) {
                             aspect = option
                             pipeline.cropRect = nil
                         }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: on ? .semibold : .regular))
-                        .padding(.horizontal, 12)
-                        .frame(height: 30)
-                        .foregroundStyle(on ? Glass.darkCanvas : Color.white.opacity(0.85))
-                        .background(Capsule().fill(on ? Color.white : Color.white.opacity(0.1)))
-                        .accessibilityAddTraits(on ? .isSelected : [])
                     }
                 }
             }
         }
+    }
+
+    private func chip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.plain)
+            .font(.system(size: 12, weight: on ? .semibold : .regular))
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .foregroundStyle(on ? Glass.darkCanvas : Color.white.opacity(0.85))
+            .background(Capsule().fill(on ? Color.white : Color.white.opacity(0.1)))
+            .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func rotate(by degrees: Int) {

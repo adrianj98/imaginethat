@@ -46,7 +46,14 @@ data class EditRecipe(
         crop = crop?.let { (at, size) -> listOf(listOf(1f - at[1] - size[1], at[0]), listOf(size[1], size[0])) },
     )
 
+    /** A one-tap colour correction, applied to a recipe. */
+    @Serializable
+    class Preset(val name: String, val recipe: EditRecipe)
+
     companion object {
+        /** Reads the list Mobile.editPresets returns. */
+        fun presets(presetsJson: String): List<Preset> = JSON.decodeFromString(presetsJson)
+
         private val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
         /** Null for a file that is not a recipe. */

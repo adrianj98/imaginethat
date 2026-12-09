@@ -75,3 +75,16 @@ func GocryptfsEditAuto(src *C.uint8_t, width, height, stride C.int, recipeJSON *
 	}
 	return C.CString(string(b))
 }
+
+//export GocryptfsEditPresets
+func GocryptfsEditPresets(recipeJSON *C.char) *C.char {
+	r, err := edit.ParseRecipe([]byte(C.GoString(recipeJSON)))
+	if err != nil {
+		return nil
+	}
+	b, err := json.Marshal(edit.Presets(r))
+	if err != nil {
+		return nil
+	}
+	return C.CString(string(b))
+}

@@ -226,5 +226,8 @@ extern DecryptResult GocryptfsEditRender(uint8_t* src, int width, int height, in
 // The recipe with its light and colour sliders set to suit the photo, as JSON
 // to free(); NULL when the photo needs nothing.
 extern char* GocryptfsEditAuto(uint8_t* src, int width, int height, int stride, char* recipeJSON);
+// Every colour-correction preset applied to the recipe, as JSON to free():
+// [{"name": ..., "recipe": ...}]. NULL if the recipe can't be read.
+extern char* GocryptfsEditPresets(char* recipeJSON);
 
 #endif
