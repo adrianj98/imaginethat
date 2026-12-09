@@ -50,7 +50,65 @@ What changed from the first pass:
 - **The FLUX.2 VAE file most guides point to is in a gated repository.** Ungated copies exist in the FLUX.2 klein 4B repository and in FLUX.2-small-decoder (both Apache-2.0).
 - Secondary "best model" articles disagree with each other (one says FLUX.3 has no open weights; Hugging Face shows it does), which is why this table uses the primary listings.
 
-**Trial files on this Mac** (8.1 GB in `~/.imagethat/models/_trial`, each checked against its published SHA-256): FLUX.2 klein 4B 4-bit, Qwen3 4B 4-bit, the two ungated FLUX.2 VAEs, Gemma 4 E2B 4-bit and its vision part. No model has been run yet.
+**Trial files on this Mac** (8.1 GB in `~/.imagethat/models/_trial`, each checked against its published SHA-256): FLUX.2 klein 4B 4-bit, Qwen3 4B 4-bit, the two ungated FLUX.2 VAEs, Gemma 4 E2B 4-bit and its vision part. Results are in the next section.
+
+## Measured on the development Mac, 2026-12-08
+
+Apple M3, 16 GB. **The Mac was busy throughout (load 21 to 110, 14 GB of swap in use), so every time below is a worst case**; they need repeating on a quiet machine. Each time includes about 12 s of loading the models from disk, which an app would do once. Test images: three Kodak sample photos and Botticelli's *Birth of Venus* from Wikimedia Commons. Runtime: stable-diffusion.cpp at commit `baf0da0`, Metal, 4 steps.
+
+| Edit | FLUX.2 klein 4B (4-bit) | Mage-Flow-Edit-Turbo (int8) |
+|---|---|---|
+| Lighthouse 512×768: "make the sky a pink sunset sky" | 84 s | 71 s |
+| Parrots 768×512: replace the background with snowy mountains | 86 s | 58 s |
+| Portrait 512×768: "remove the red hat" | 82 s | 70 s |
+| Painting 960×603: starry-night background, keep the figures | 116 s | 82 s |
+| Parrots at 1248×832 (about 1 megapixel) | 222 s | 171 s |
+| Peak memory | 5.4 to 5.7 GB | 8.6 to 8.8 GB |
+| Download | 5.0 GB | 7.5 GB |
+
+What the pictures show (I looked at all ten outputs):
+
+- **Both models did every edit correctly and left the rest of the picture alone**: faces, fences, feathers, jewellery and backdrops are unchanged, and the output is the size of the input.
+- Portrait: klein's filled-in hair matches the original curls more closely; Mage-Flow's looks smoother and more processed.
+- Painting: Mage-Flow changed only the sea and sky and kept the trees, as asked; klein replaced the trees too.
+- Sky: klein's sunset has more cloud detail.
+- The Mage-Flow script was run with the Turbo settings from the runtime's guide (4 steps, guidance 1). The example script still evaluates a second, unused prediction per step at that setting, so Mage-Flow could be faster than shown.
+
+**Verdict: FLUX.2 klein 4B first.** It needs 3 GB less memory on a 16 GB Mac, is 2.5 GB smaller to download, has a clean Apache-2.0 licence and an official source. Mage-Flow-Edit-Turbo is a credible second choice: faster and more literal on one edit, but it uses over half the Mac's memory and is available only from repackaged copies.
+
+**Content restrictions** (the user asked that the models not be censored):
+
+- stable-diffusion.cpp has no content filter in its source, and neither licence requires one (klein's card only "encourages" it).
+- Neither model can refuse; they have no refusal mechanism.
+- A neutral edit on a painting with a nude figure went through both models with the figure untouched: nothing blanks or blurs the input.
+- klein's card says adult content was filtered from its training data and the model was fine-tuned to suppress it, aimed at sexual images of minors and sexualised edits of real people without consent. So explicit generation is weak in klein by design, and that is in the weights, not a switch. Mage-Flow's README only says its data was processed to "reduce harmful content where possible". Explicit generation was not tested.
+- FLUX.3 Image Klein's licence requires a filter.
+
+**Typed adjustments, Gemma 4 E2B (4-bit) through llama.cpp:**
+
+- With the output held to a JSON schema of the recipe's fields, it answered with valid JSON every time, in 14 to 17 s, using 1.7 GB.
+- Left to answer freely it spent its whole budget thinking aloud. Its reasoning was sensible ("set saturation to 0" for black and white).
+- **The values are not usable as they are.** For "warmer and moodier" it set warmth 0.5 and vignette 0.1, which is right, but also contrast 0 and saturation 0, which would turn the photo flat grey: it treated 0 as "unchanged" for sliders whose neutral value is 1. For "bright, airy and cool" it pushed five sliders to their limits.
+- So it gets the direction right and the amounts wrong, which matches the published results. To be usable it would need a schema where every slider is neutral at 0, room to think before answering, a look-and-correct pass, or a larger model. Three prompts on two photos is a smoke test, not an evaluation.
+
+Trial outputs and the test images are in `~/.imagethat/models/_trial/results`.
+
+### What to build first, given the choice
+
+Typed content edits on the Mac with FLUX.2 klein 4B. About 3 weeks:
+
+| Part | Rough size |
+|---|---|
+| `core/models` download manager in Go (manifest, resume, SHA-256, remove) with fault tests | 3 days |
+| Settings > AI models list and the consent sheet (5 GB, what it does, licence, source) | 2 days |
+| stable-diffusion.cpp built as a library with Metal and linked like `libgocryptfs.dylib`; a Swift wrapper that passes pixels in memory and keeps the models loaded between edits | 5 days |
+| Edit panel: instruction field, progress with cancel, before/after, then Save Copy or Replace | 3 days |
+| No-plaintext-on-disk test, a memory check before loading, timings on a quiet Mac | 2 days |
+
+Open design points for that work:
+
+- **Resolution.** An edit takes about 1.5 minutes at half a megapixel and 3 to 4 at one megapixel on this busy Mac. Photos are far larger. Options: edit a downscaled copy and say so, or edit at 1 megapixel and upscale with Real-ESRGAN (5 MB).
+- **Its library interface changes often** (the README says so, and the scripting layer used here is new), so pin a commit.
 
 ## The three kinds of editing
 

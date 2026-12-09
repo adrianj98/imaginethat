@@ -976,3 +976,12 @@ Research only, asked for as "how we could download a llm to do image manipulatio
 - **What it changed:** Mage-Flow-Edit-Turbo (Microsoft, 4B, MIT, 4 steps) was missing and is the closest rival to FLUX.2 klein, with the caution that Microsoft's own model pages now return 401. MOSS-Image edits only through a community add-on and needs a 9B text encoder. FLUX.3 Klein's example uses 16 steps.
 - **Runtime:** stable-diffusion.cpp built natively with Metal in the scratchpad (no Docker). A source search found no temp-file use for image edits.
 - **Not done:** no model has been run; the Mac was at load 136 with 12.7 GB swap used.
+
+## 2026-12-08 — Local AI editing: both edit models measured on this Mac
+- **Added to the trial at the user's request:** Mage-Flow-Edit-Turbo and its Qwen3-VL 4B encoder (7.5 GB, checksums verified). Trial folder is now 15 GB.
+- **Ran:** five edits through FLUX.2 klein 4B and Mage-Flow-Edit-Turbo with stable-diffusion.cpp (Metal, 4 steps) on public test images. Both did every edit correctly. klein: 82 to 116 s at about half a megapixel, 222 s at one megapixel, 5.4 to 5.7 GB peak. Mage-Flow: 58 to 82 s, 171 s, 8.6 to 8.8 GB peak. The Mac was at load 21 to 110, so these are worst-case times.
+- **Verdict in the doc:** klein first, because it uses 3 GB less memory, is smaller, and has a clean licence and source.
+- **Content restrictions (user asked for uncensored models):** the runtime has no filter and neither licence requires one; a neutral edit on a painting with a nude figure passed through both untouched. klein's card says adult content was trained out; explicit generation was not tested.
+- **Gemma 4 E2B for typed adjustments:** valid JSON in 14 to 17 s with a schema, but wrong amounts (contrast 0 and saturation 0 for "warmer and moodier"). Direction right, values not usable without more work.
+- **Mistakes of mine along the way:** a path substitution in my test script also rewrote a line in the Mage-Flow script body (fixed, rerun); the first Gemma runs lacked a template flag and then ran out of tokens while thinking (fixed with a JSON schema).
+- **Not checked:** timings on a quiet Mac; photos above one megapixel; explicit-content generation; the library (C API) path, since these runs used the command-line tool.
