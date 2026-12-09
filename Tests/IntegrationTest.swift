@@ -29,6 +29,12 @@ struct IntegrationTest {
             }
         }
 
+        // `IntegrationTest next-video` runs only the next-video test.
+        if CommandLine.arguments.dropFirst() == ["next-video"] {
+            await NextVideoTest.run { check($0, $1, $2) }
+            exit(failed > 0 ? 1 : 0)
+        }
+
         // === Test 1: FolderSource ===
         print("\n--- FolderSource Tests ---")
 
@@ -240,6 +246,9 @@ struct IntegrationTest {
 
         // === Test 9: Edit recipes and looks ===
         await EditRecipeTest.run { check($0, $1, $2) }
+
+        // === Test 10: Next video in the viewer ===
+        await NextVideoTest.run { check($0, $1, $2) }
 
         // === Summary ===
         print("\n=== Results: \(passed) passed, \(failed) failed ===")

@@ -1,5 +1,12 @@
 # aj-log
 
+## 2026-12-08 — Mac viewer: the next video no longer stays black
+User reported: "sometimes when moving to the next video it is black" (server vault, video to video, black and silent, every few videos).
+- **Cause:** the viewer never let go of the video it left. Each old player and its item stayed alive, and the item's `EncryptedResourceLoader` only stops reading when it is freed, so every video left behind kept downloading to its end. After a couple of them the link had nothing left for the video on screen.
+- **VideoPlayerView.swift:** new `closePlayer()`, called when the item changes and when the view goes away: detaches the frame grabber, pauses, removes the time observer (its token was thrown away before, and its closure kept the player alive) and empties the player, which frees the item and stops its downloads.
+- **Tests/NextVideoTest.swift (new, in `make test-logic`; alone: `IntegrationTest next-video`):** steps the real viewer through 6 videos on a simulated 2.5 MB/s link. Before the fix: black from the third video on, 6 players alive (2 runs of 2). After: every video plays in 2-3 s, 1 alive (3 runs of 3).
+- **Checked:** `make test-logic` 193/0. **Not checked:** by hand on the user's own server.
+
 ## 2026-11-13 — Copy to clipboard: whole image, video frame, or a selected region (Mac, web, Android)
 User asked: "should be able to copy a image or select part of an image or video and put it in the clipboard". Chosen with the user: all three apps; a Select tool button (drag a rectangle, then Copy); vault items copy too, with no warning, marked so clipboard managers skip them.
 

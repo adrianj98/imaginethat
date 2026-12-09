@@ -11,6 +11,8 @@ public struct VideoPlayerView: View {
     /// Told about the player so the viewer can copy the frame on screen.
     public var frameGrabber: VideoFrameGrabber?
     @State private var player: AVPlayer?
+    /// `player`'s periodic time observer, removed when the player goes.
+    @State private var timeObserver: Any?
     @State private var showControls = true
     @State private var hideTask: Task<Void, Never>?
     @State private var currentTime: Double = 0
@@ -86,15 +88,13 @@ public struct VideoPlayerView: View {
             loadVideo()
         }
         .onDisappear {
-            player?.pause()
-            frameGrabber?.detach()
-            player = nil
+            closePlayer()
             hideTask?.cancel()
             cacheTask?.cancel()
             bufferingTask?.cancel()
         }
         .onChange(of: item) { _, newItem in
-            player?.pause()
+            closePlayer()
             hideTask?.cancel()
             cachedRanges = []
             bufferedRanges = []
@@ -130,9 +130,23 @@ public struct VideoPlayerView: View {
         }
     }
 
+    /// Lets go of the player and its item. The item has to go explicitly: its
+    /// loader downloads to the end of the file for as long as the item lives,
+    /// and the observer's closure keeps the player, so videos left behind
+    /// would take the bandwidth from the one on screen, which stays black.
+    private func closePlayer() {
+        frameGrabber?.detach()
+        guard let player else { return }
+        player.pause()
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        player.replaceCurrentItem(with: nil)
+        self.player = nil
+    }
+
     private func setupTimeObserver(for player: AVPlayer) {
         let interval = CMTime(seconds: 0.5, preferredTimescale: 1000)
-        player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak player] time in
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak player] time in
             guard let player = player else { return }
             self.currentTime = time.seconds
             if let item = player.currentItem {
