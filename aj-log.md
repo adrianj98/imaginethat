@@ -1069,3 +1069,9 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Safety:** every save re-reads the file and changes one entry. A file that can't be read is never written over; when none was found, the write must create it, so a network error can't wipe a folder's tags.
 - **Not done:** Android neither shows tags nor takes them along when it moves a file.
 - **Checked:** `make build`; no test suites run, at the user's request.
+
+## 2026-12-08 — Mac: rotate and crop videos, for playback only
+- **Why:** the user asked for simple cropping and rotating of videos that only affects playback.
+- **What:** Edit works on videos, with only Rotate and Crop. Save keeps them in the same `.name.edit.json` beside the video, and the player turns and crops the picture as it plays (`PlayerLayerView.place`); the file isn't changed. Copy Frame, the grid thumbnail and the stay-in-edit-mode arrows follow the edits. No Save Copy or Replace for videos.
+- **Not done:** Android plays videos without these edits. Trimming by time wasn't part of this.
+- **Checked:** `make build`; no test suites run, at the user's request.

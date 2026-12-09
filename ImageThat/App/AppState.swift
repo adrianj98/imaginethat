@@ -846,8 +846,9 @@ public class AppState: ObservableObject {
         guard var image = await originalThumbnail(for: item, size: size, source: source) else { return nil }
         // The caches below keep the original's preview; its edits go on top.
         var isEdited = false
-        if item.mediaType == .image, let store = source as? EditRecipeStore,
-           let recipe = try? await store.loadEditRecipe(for: item), !recipe.isIdentity,
+        if let store = source as? EditRecipeStore,
+           let saved = try? await store.loadEditRecipe(for: item),
+           case let recipe = item.mediaType == .video ? saved.geometry : saved, !recipe.isIdentity,
            let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
             isEdited = true
             let edited = await Task.detached(priority: .utility) { EditPixels(cg)?.render(recipe) }.value

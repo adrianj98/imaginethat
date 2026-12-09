@@ -53,6 +53,21 @@ public struct EditRecipe: Codable, Equatable, Sendable {
         return plain == EditRecipe()
     }
 
+    /// Only the rotation and crop: all a video's edits are.
+    public var geometry: EditRecipe {
+        var r = EditRecipe()
+        r.rotation = rotation
+        r.crop = crop
+        return r
+    }
+
+    /// The size of a `size` picture once rotated and cropped.
+    public func shownSize(of size: CGSize) -> CGSize {
+        let turned = rotation % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
+        guard let crop else { return turned }
+        return CGSize(width: turned.width * crop.width, height: turned.height * crop.height)
+    }
+
     /// This recipe with another's light, colour and look; its detail, rotation
     /// and crop stay.
     public func withColor(of other: EditRecipe) -> EditRecipe {

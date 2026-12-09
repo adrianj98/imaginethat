@@ -35,6 +35,7 @@ struct EditPanelView: View {
     let isSourceWritable: Bool
     /// The source can keep edits beside the photo (an edit recipe).
     let keepsEdits: Bool
+    var isVideo = false
     /// Sets the light and colour sliders to suit the photo.
     var onAuto: (() -> Void)? = nil
     var isAutoRunning = false
@@ -77,6 +78,10 @@ struct EditPanelView: View {
         let ext = (fileName as NSString).pathExtension
         let copyName = ext.isEmpty ? "\(base)-edited" : "\(base)-edited.\(ext)"
         let copy = Text("Save Copy").bold().foregroundColor(.white) + Text(" adds \(copyName) beside it.")
+        if isVideo {
+            return Text("Save").bold().foregroundColor(.white)
+                + Text(" keeps the rotation and crop beside the video. It plays that way here; the file itself isn't changed.")
+        }
         guard isSourceWritable else { return copy }
         let replace = Text("Replace").bold().foregroundColor(.white) + Text(" writes the edits into the original. ")
         guard keepsEdits else { return replace + copy }

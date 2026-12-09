@@ -47,6 +47,10 @@ public struct DetailView: View {
     @State private var editMode: EditMode = .adjust
     @State private var cropAspect: CropAspect = .free
     @State private var isSaving = false
+    /// The video's edits as they are being made, drawn as it plays.
+    @State private var liveVideoEdit: EditRecipe?
+    /// The video's saved edits have been looked for.
+    @State private var videoReady = false
     /// Set while moving to another photo without leaving edit mode.
     @State private var keepsEditing = false
 
@@ -142,10 +146,10 @@ public struct DetailView: View {
                     if isEditing {
                         EditPanelView(pipeline: pipeline, mode: editMode, aspect: $cropAspect,
                                       fileName: item.name, isSourceWritable: appState.isSourceWritable,
-                                      keepsEdits: recipeStore != nil,
-                                      onAuto: runAuto, isAutoRunning: isAutoRunning, autoNote: autoNote)
+                                      keepsEdits: recipeStore != nil, isVideo: isVideo,
+                                      onAuto: isVideo ? nil : runAuto, isAutoRunning: isAutoRunning, autoNote: autoNote)
                             // Until the next photo and its own edits are here.
-                            .disabled(originalCG == nil)
+                            .disabled(!editReady)
                     } else if showInfo {
                         ItemInfoCard(item: item, dark: true,
                                      image: item.mediaType == .image ? shownCG : nil,
@@ -213,7 +217,7 @@ public struct DetailView: View {
         // By file, not position: after a delete, the next file takes its place.
         .onChange(of: appState.selectedItem?.url) { old, _ in
             endSelecting()
-            let removed = isEditing && old != nil && old == appState.removedURL && appState.selectedItem?.mediaType == .image
+            let removed = isEditing && old != nil && old == appState.removedURL
             if keepsEditing || removed {
                 editPreview.stop()
                 editedImage = nil
@@ -236,6 +240,7 @@ public struct DetailView: View {
             // objectWillChange fires before the value lands; render after it.
             DispatchQueue.main.async {
                 showsOriginal = false
+                liveVideoEdit = pipeline.recipe
                 updateEditedImage()
             }
         }
@@ -268,12 +273,15 @@ public struct DetailView: View {
                     // The video zooms inside its own view, so the transport
                     // bar stays put and stays its normal size.
                     VideoPlayerView(item: item, zoomScale: liveScale, zoomOffset: liveOffset,
-                                    frameGrabber: frameGrabber)
+                                    frameGrabber: frameGrabber, edit: videoEdit, videoSize: frameGrabber.displaySize)
                 } else {
                     imageView
                 }
 
-                if isCropping, let shown = editedImage ?? currentImage {
+                if isCropping, isVideo, frameGrabber.displaySize != .zero {
+                    let turned = (liveVideoEdit ?? EditRecipe()).geometry.shownSize(of: frameGrabber.displaySize)
+                    CropOverlayView(pipeline: pipeline, imageSize: turned, aspect: cropAspect.ratio(for: turned))
+                } else if isCropping, let shown = editedImage ?? currentImage {
                     CropOverlayView(pipeline: pipeline, imageSize: shown.size,
                                     aspect: cropAspect.ratio(for: shown.size))
                 }
@@ -342,7 +350,8 @@ public struct DetailView: View {
     private var mediaPixelSize: CGSize? {
         guard let item = appState.selectedItem else { return nil }
         if item.mediaType == .video {
-            return frameGrabber.displaySize == .zero ? nil : frameGrabber.displaySize
+            guard frameGrabber.displaySize != .zero else { return nil }
+            return (videoEdit ?? EditRecipe()).shownSize(of: frameGrabber.displaySize)
         }
         guard let image = shownImage, let cg = shownCG else { return nil }
         // Same rule as MediaClipboard.upright: pixels may be stored unrotated.
@@ -392,7 +401,10 @@ public struct DetailView: View {
         guard let item = appState.selectedItem, !isEditing else { return nil }
         let full: CGImage?
         if item.mediaType == .video {
-            full = frameGrabber.currentFrame()
+            // As it plays: rotated and cropped.
+            full = frameGrabber.currentFrame().flatMap { frame in
+                videoEdit.map { ImageEditingPipeline.render($0, source: frame) ?? frame } ?? frame
+            }
         } else if let image = shownImage, let cg = shownCG {
             full = MediaClipboard.upright(image, cgImage: cg)
         } else {
@@ -561,12 +573,12 @@ public struct DetailView: View {
                 GlassIconButton(systemImage: "pencil", help: "Edit — images only", dark: true) {
                     endSelecting()
                     zoom.reset()
-                    editMode = .adjust
+                    editMode = appState.selectedItem?.mediaType == .video ? .crop : .adjust
                     isEditing = true
                     pipeline.begin(with: savedRecipe)
                 }
-                .disabled(appState.selectedItem?.mediaType != .image || originalCG == nil)
-                .opacity(appState.selectedItem?.mediaType == .image && originalCG != nil ? 1 : 0.4)
+                .disabled(!canEdit)
+                .opacity(canEdit ? 1 : 0.4)
                 GlassIconButton(systemImage: "sidebar.right", help: showInfo ? "Hide Info" : "Show Info", isOn: showInfo, dark: true) {
                     withAnimation(.easeOut(duration: 0.2)) { showInfo.toggle() }
                 }
@@ -605,7 +617,7 @@ public struct DetailView: View {
 
     /// Unsaved edits are saved first, so they go along.
     private func move(_ item: MediaItem) {
-        guard isEditing, originalCG != nil, pipeline.hasUnsavedChanges else {
+        guard isEditing, editReady, pipeline.hasUnsavedChanges else {
             appState.requestMove(item)
             return
         }
@@ -648,7 +660,7 @@ public struct DetailView: View {
             fileButtons
 
             HStack(spacing: 2) {
-                ForEach(EditMode.allCases, id: \.self) { mode in
+                ForEach(isVideo ? [.crop] : EditMode.allCases, id: \.self) { mode in
                     Button(mode.rawValue) { editMode = mode }
                         .buttonStyle(.plain)
                         .font(.system(size: 13, weight: .medium))
@@ -668,10 +680,12 @@ public struct DetailView: View {
                 Button("Cancel") { resetEditingState() }
                     .buttonStyle(PillButtonStyle(kind: .quiet, dark: true))
                     .keyboardShortcut(.cancelAction)
-                Button("Save Copy") { save { await saveImageCopy() } }
-                    .buttonStyle(PillButtonStyle(kind: appState.isSourceWritable ? .quiet : .prominent, dark: true))
-                    .help("Save the edited photo as a new file beside the original")
-                if appState.isSourceWritable {
+                if !isVideo {
+                    Button("Save Copy") { save { await saveImageCopy() } }
+                        .buttonStyle(PillButtonStyle(kind: appState.isSourceWritable ? .quiet : .prominent, dark: true))
+                        .help("Save the edited photo as a new file beside the original")
+                }
+                if appState.isSourceWritable, !isVideo {
                     Button("Replace") { save { await saveImageReplace() } }
                         .buttonStyle(PillButtonStyle(kind: recipeStore == nil ? .prominent : .quiet, dark: true))
                         .help("Write the edits into the original file; they can't be undone afterwards")
@@ -710,7 +724,31 @@ public struct DetailView: View {
             : "Decrypted in memory only."
     }
 
+    /// Edits made now would belong to the file on screen: it has loaded.
+    private var editReady: Bool { isVideo ? videoReady : originalCG != nil }
+
+    private var isVideo: Bool { appState.selectedItem?.mediaType == .video }
+
+    /// Rotation and crop for the video on screen: while editing, as they are
+    /// being made (all of the picture while cropping), else as saved.
+    private var videoEdit: EditRecipe? {
+        guard isEditing else { return savedRecipe?.geometry }
+        var r = (liveVideoEdit ?? EditRecipe()).geometry
+        if isCropping { r.crop = nil }
+        return r
+    }
+
+    /// The file on screen can be edited: a photo once loaded; a video once its
+    /// saved edits are known, and only where they can be kept.
+    private var canEdit: Bool {
+        guard let item = appState.selectedItem else { return false }
+        return item.mediaType == .video ? videoReady && recipeStore != nil : originalCG != nil
+    }
+
     private var editHint: String {
+        if isVideo {
+            return isCropping ? "Drag across the video to crop · it plays this way; the file isn't changed" : ""
+        }
         let size = (editedImage ?? currentImage).map { "\(Int($0.size.width)) × \(Int($0.size.height))" } ?? ""
         if isCropping {
             guard let crop = pipeline.cropRect, let shown = editedImage ?? currentImage else {
@@ -805,8 +843,10 @@ public struct DetailView: View {
         savedRecipe = nil
         showsOriginal = false
         isLoadingMedia = false
+        videoReady = false
         guard let item = appState.selectedItem, item.mediaType == .image else {
             show(nil)
+            if let item = appState.selectedItem { loadVideoEdits(item) }
             return
         }
 
@@ -831,6 +871,21 @@ public struct DetailView: View {
         }
     }
 
+    /// A video's rotation and crop, saved beside it.
+    private func loadVideoEdits(_ item: MediaItem) {
+        guard let store = appState.mediaSource as? EditRecipeStore else { return }
+        Task {
+            let recipe = try? await store.loadEditRecipe(for: item)
+            guard appState.selectedItem?.id == item.id else { return }
+            savedRecipe = recipe.flatMap { $0.geometry.isIdentity ? nil : $0.geometry }
+            videoReady = true
+            if isEditing {
+                editMode = .crop
+                pipeline.begin(with: savedRecipe)
+            }
+        }
+    }
+
     /// Puts a photo on screen with its saved edits; nil clears the screen.
     private func show(_ photo: LoadedPhoto?) {
         originalImage = photo?.original
@@ -852,7 +907,7 @@ public struct DetailView: View {
         var i = appState.selectedIndex + by
         while appState.mediaItems.indices.contains(i) {
             let item = appState.mediaItems[i]
-            if !isEditing || item.mediaType == .image, appState.tagFilter.allows(appState.tags(for: item)) { return i }
+            if appState.tagFilter.allows(appState.tags(for: item)) { return i }
             i += by
         }
         return nil
@@ -868,7 +923,7 @@ public struct DetailView: View {
             appState.selectedIndex = target
             return
         }
-        guard originalCG != nil, pipeline.hasUnsavedChanges else {
+        guard editReady, pipeline.hasUnsavedChanges else {
             keepsEditing = true
             appState.selectedIndex = target
             return
@@ -974,7 +1029,7 @@ public struct DetailView: View {
 
     /// Keeps the original and saves the edits beside it.
     private func saveRecipe() async {
-        guard originalCG != nil, let item = appState.selectedItem, let store = recipeStore else { return }
+        guard editReady, let item = appState.selectedItem, let store = recipeStore else { return }
         let recipe = pipeline.recipe
         do {
             try await store.saveEditRecipe(recipe, for: item)

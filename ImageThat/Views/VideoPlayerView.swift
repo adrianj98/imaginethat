@@ -10,6 +10,10 @@ public struct VideoPlayerView: View {
     public var zoomOffset: CGSize
     /// Told about the player so the viewer can copy the frame on screen.
     public var frameGrabber: VideoFrameGrabber?
+    /// Rotation and crop to play with; the file is untouched.
+    public var edit: EditRecipe?
+    /// The video's upright size, needed to place a rotation or crop.
+    public var videoSize: CGSize = .zero
     @State private var player: AVPlayer?
     /// `player`'s periodic time observer, removed when the player goes.
     @State private var timeObserver: Any?
@@ -30,8 +34,10 @@ public struct VideoPlayerView: View {
     @State private var prefetchedNext = false
 
     public init(item: MediaItem, zoomScale: CGFloat = 1, zoomOffset: CGSize = .zero,
-                frameGrabber: VideoFrameGrabber? = nil) {
+                frameGrabber: VideoFrameGrabber? = nil, edit: EditRecipe? = nil, videoSize: CGSize = .zero) {
         self.item = item
+        self.edit = edit
+        self.videoSize = videoSize
         self.zoomScale = zoomScale
         self.zoomOffset = zoomOffset
         self.frameGrabber = frameGrabber
@@ -43,7 +49,8 @@ public struct VideoPlayerView: View {
                 ZStack(alignment: .bottom) {
                     // Not hit-testable, so pinch, drag, double-click and
                     // scroll reach the viewer's stage behind it.
-                    VideoPlayerRepresentable(player: player, zoomScale: zoomScale, zoomOffset: zoomOffset)
+                    VideoPlayerRepresentable(player: player, zoomScale: zoomScale, zoomOffset: zoomOffset,
+                                             edit: edit, videoSize: videoSize)
                         // A new layer for each player: one handed a second
                         // player plays it but may never draw its picture.
                         .id(ObjectIdentifier(player))
@@ -278,9 +285,14 @@ public struct VideoPlayerRepresentable: NSViewRepresentable {
     public let player: AVPlayer
     public var zoomScale: CGFloat
     public var zoomOffset: CGSize
+    public var edit: EditRecipe?
+    public var videoSize: CGSize
 
-    public init(player: AVPlayer, zoomScale: CGFloat = 1, zoomOffset: CGSize = .zero) {
+    public init(player: AVPlayer, zoomScale: CGFloat = 1, zoomOffset: CGSize = .zero,
+                edit: EditRecipe? = nil, videoSize: CGSize = .zero) {
         self.player = player
+        self.edit = edit
+        self.videoSize = videoSize
         self.zoomScale = zoomScale
         self.zoomOffset = zoomOffset
     }
@@ -288,12 +300,14 @@ public struct VideoPlayerRepresentable: NSViewRepresentable {
     public func makeNSView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
         view.player = player
+        view.setEdit(edit, videoSize: videoSize)
         view.setZoom(scale: zoomScale, offset: zoomOffset)
         return view
     }
 
     public func updateNSView(_ nsView: PlayerLayerView, context: Context) {
         nsView.player = player
+        nsView.setEdit(edit, videoSize: videoSize)
         nsView.setZoom(scale: zoomScale, offset: zoomOffset)
     }
 }
@@ -302,6 +316,10 @@ public struct VideoPlayerRepresentable: NSViewRepresentable {
 /// video frame, instead of `AVPlayerView`'s opaque black letterbox.
 public final class PlayerLayerView: NSView {
     private let playerLayer = AVPlayerLayer()
+    /// Holds the player layer and cuts it to the crop; zoom moves it.
+    private let clip = CALayer()
+    private var edit: EditRecipe?
+    private var videoSize: CGSize = .zero
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -321,7 +339,9 @@ public final class PlayerLayerView: NSView {
         playerLayer.videoGravity = .resizeAspect
         playerLayer.backgroundColor = nil
         playerLayer.isOpaque = false
-        host.addSublayer(playerLayer)
+        clip.masksToBounds = true
+        clip.addSublayer(playerLayer)
+        host.addSublayer(clip)
     }
 
     public override var isOpaque: Bool { false }
@@ -351,7 +371,7 @@ public final class PlayerLayerView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true) // follow the fingers, no lag
         // The layer's y axis points up, the offset's points down.
-        playerLayer.setAffineTransform(
+        clip.setAffineTransform(
             CGAffineTransform(translationX: zoomOffset.width, y: -zoomOffset.height)
                 .scaledBy(x: zoomScale, y: zoomScale))
         CATransaction.commit()
@@ -362,10 +382,42 @@ public final class PlayerLayerView: NSView {
         // `frame` is undefined under a transform; set it at identity.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        clip.setAffineTransform(.identity)
         playerLayer.setAffineTransform(.identity)
-        playerLayer.frame = bounds
+        place()
         CATransaction.commit()
         applyZoom()
+    }
+
+    public func setEdit(_ edit: EditRecipe?, videoSize: CGSize) {
+        let edit = edit.flatMap { $0.geometry.isIdentity ? nil : $0.geometry }
+        guard edit != self.edit || videoSize != self.videoSize else { return }
+        self.edit = edit
+        self.videoSize = videoSize
+        needsLayout = true
+    }
+
+    /// Fits the cropped, rotated picture into the view: `clip` is the part
+    /// kept, and the video is turned and moved inside it.
+    private func place() {
+        guard let edit, videoSize.width > 0, videoSize.height > 0, bounds.width > 0, bounds.height > 0 else {
+            clip.frame = bounds
+            playerLayer.frame = clip.bounds
+            return
+        }
+        let turned = edit.rotation % 180 == 0 ? videoSize : CGSize(width: videoSize.height, height: videoSize.width)
+        let crop = edit.crop ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        let kept = edit.shownSize(of: videoSize)
+        let scale = min(bounds.width / kept.width, bounds.height / kept.height)
+        clip.bounds = CGRect(x: 0, y: 0, width: kept.width * scale, height: kept.height * scale)
+        clip.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        // Where the crop's centre is from the turned picture's centre (y down).
+        let dx = (crop.midX - 0.5) * turned.width * scale
+        let dy = (crop.midY - 0.5) * turned.height * scale
+        playerLayer.bounds = CGRect(x: 0, y: 0, width: videoSize.width * scale, height: videoSize.height * scale)
+        playerLayer.position = CGPoint(x: clip.bounds.midX - dx, y: clip.bounds.midY + dy)
+        // Clockwise on screen; the layer's y axis points up.
+        playerLayer.setAffineTransform(CGAffineTransform(rotationAngle: -CGFloat(edit.rotation) * .pi / 180))
     }
 }
 
