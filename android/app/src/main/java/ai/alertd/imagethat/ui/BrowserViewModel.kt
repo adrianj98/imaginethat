@@ -2,9 +2,12 @@ package ai.alertd.imagethat.ui
 
 import ai.alertd.imagethat.data.Item
 import ai.alertd.imagethat.data.LocalSource
+import ai.alertd.imagethat.data.MediaKind
 import ai.alertd.imagethat.data.SaveInterrupted
 import ai.alertd.imagethat.data.SourceError
 import ai.alertd.imagethat.data.VaultSource
+import ai.alertd.imagethat.data.deleteSidecar
+import ai.alertd.imagethat.data.moveSidecar
 import ai.alertd.imagethat.data.saveOffline
 import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.CancellationException
@@ -200,6 +203,7 @@ class BrowserViewModel(
             for (i in items) {
                 try {
                     source.delete(i.path)
+                    if (i.media == MediaKind.IMAGE) source.deleteSidecar(i.path)
                     ok += i.name
                 } catch (e: CancellationException) {
                     throw e
@@ -286,7 +290,9 @@ class BrowserViewModel(
             val failed = LinkedHashMap<String, String>()
             for (i in items) {
                 try {
-                    source.move(i.path, dest.trimEnd('/') + "/" + i.name)
+                    val to = dest.trimEnd('/') + "/" + i.name
+                    source.move(i.path, to)
+                    if (i.media == MediaKind.IMAGE) source.moveSidecar(i.path, to)
                     ok += i.name
                 } catch (e: CancellationException) {
                     throw e

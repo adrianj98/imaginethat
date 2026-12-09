@@ -982,3 +982,12 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Reference:** GPUImage (BSD-3, notice in `core/edit/LICENSE-GPUImage.txt`). Ours differ for exposure and white balance (linear light), vibrance (spares vivid colours; GPUImage's does the opposite) and highlights/shadows (two-way curve). bild was measured and rejected (slow saturation/sharpen/rotate, rounds to 8 bits per step); libvips lacks the sliders and is LGPL.
 - **Table size:** 33³ was off by up to 6.9/255 at extreme settings; 65³ is within 2.9.
 - **Checked:** `go test -race ./edit`. Timings were noisy (machine load about 40): 24 MP colour edit about 0.2 s at best.
+
+## 2026-12-08 — Android photo editing, on the Go engine
+- **Why:** the user asked to go ahead with the Go editor and use it in the Android app.
+- **Go:** `core/mobile/edit.go` (Editor: pixels in strips, render, Auto, export), `core/edit/auto.go` (gentle Auto: lifts dark photos, widens flat ones, adds colour to muted ones; no cast guessing or darkening, which went wrong on the Mac), `core/edit/exif.go` (an exported JPEG keeps date, place and camera; orientation set upright, the unedited thumbnail wiped).
+- **Android:** an Edit button in the viewer opens `ui/EditScreen.kt`: Adjust (Auto, 11 sliders), Looks (six built in), Crop (drag, rotate). Save writes the Mac's recipe file and keeps the original; Save a copy and Replace original write pixels. The viewer and Copy show saved edits. Deleting or moving a photo takes its edits along. Nothing decrypted touches the disk.
+- **Replace:** vaults never overwrite, so the new file is stored first, the original moved aside, and only deleted once the new one has its name and the old edits are gone; any failure puts the original back.
+- **Over 24 MP:** Save works; a copy or Replace is refused rather than quietly shrunk.
+- **Checked:** Go tests and a 10 s Exif fuzz; `make android-test`; on the pixel6atd emulator `EditFlowTest` 5/5, and with BrowserFlowTest and NoPlaintextOnDiskTest 22/25. The three failures (two fullscreen-bar tests, video frame copy) fail the same without these changes. `BrowserViewModelTest` now expects the edits file in deletes and moves.
+- **Not checked:** a real phone; HEIC; speed (3 MP render 325 ms on the emulator with the Mac at load 40); Go Auto on the Kodak photos.

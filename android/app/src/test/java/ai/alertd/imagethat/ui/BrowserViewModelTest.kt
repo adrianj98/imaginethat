@@ -144,7 +144,8 @@ class BrowserViewModelTest {
         v.requestDelete()
         assertEquals(listOf("b.jpg"), v.state.value.confirmDelete?.map { it.name })
         v.confirmDelete()
-        assertEquals(listOf("/b.jpg"), src.deleted)
+        // The photo, then its saved edits.
+        assertEquals(listOf("/b.jpg", "/.b.jpg.edit.json"), src.deleted)
         val s = v.state.first { !it.loading && it.items.none { i -> i.name == "b.jpg" } }
         assertTrue(s.selection.isEmpty())
     }
@@ -211,7 +212,8 @@ class BrowserViewModelTest {
         val before = src.listCalls
         v.confirmDelete()
         val s = v.state.first { it.confirmDelete == null && !it.loading && it.items.none { i -> i.name == "a.jpg" } }
-        assertEquals(listOf("/a.jpg"), src.deleted)
+        // The photo, then its saved edits.
+        assertEquals(listOf("/a.jpg", "/.a.jpg.edit.json"), src.deleted)
         assertTrue(src.listCalls > before)
         assertTrue(s.selection.isEmpty())
     }
@@ -300,7 +302,10 @@ class BrowserViewModelTest {
         assertEquals("/Alpha", v.state.first { it.move?.path == "/Alpha" && !it.move!!.loading }.move!!.path)
         v.confirmMove()
         val s = v.state.first { it.move == null && it.result != null }
-        assertEquals(setOf("/a.jpg" to "/Alpha/a.jpg", "/Zed" to "/Alpha/Zed"), src.moved.toSet())
+        assertEquals(
+            setOf("/a.jpg" to "/Alpha/a.jpg", "/.a.jpg.edit.json" to "/Alpha/.a.jpg.edit.json", "/Zed" to "/Alpha/Zed"),
+            src.moved.toSet(),
+        )
         assertTrue(s.selection.isEmpty())
     }
 
