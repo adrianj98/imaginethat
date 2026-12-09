@@ -77,6 +77,7 @@ public struct VideoPlayerView: View {
 
                     // Transport bar
                     TransportBarView(player: player, currentTime: $currentTime, duration: $duration,
+                                     playRange: playRange,
                                      cached: cachedRanges, buffered: bufferedRanges,
                                      isBuffering: isBuffering, bufferedAhead: bufferedAhead)
                         .opacity(showControls ? 1 : 0)
@@ -103,6 +104,7 @@ public struct VideoPlayerView: View {
             cacheTask?.cancel()
             bufferingTask?.cancel()
         }
+        .onChange(of: edit) { _, _ in applyTrim(seekToStart: false) }
         .onChange(of: item) { _, newItem in
             closePlayer()
             hideTask?.cancel()
@@ -132,11 +134,28 @@ public struct VideoPlayerView: View {
             setupTimeObserver(for: avPlayer)
             frameGrabber?.attach(avPlayer)
             self.player = avPlayer
+            applyTrim(seekToStart: true)
             avPlayer.play()
             watchCache(source: source)
             prefetchNextIfReady()
         } catch {
             self.player = nil
+        }
+    }
+
+    /// The part of the video that plays, when trimmed.
+    private var playRange: ClosedRange<Double>? {
+        guard let edit, edit.trimStart != nil || edit.trimEnd != nil else { return nil }
+        let start = edit.trimStart ?? 0
+        return start...max(start, edit.trimEnd ?? .greatestFiniteMagnitude)
+    }
+
+    /// Stops at the trim's end, and starts at its start.
+    private func applyTrim(seekToStart: Bool) {
+        guard let player, let item = player.currentItem else { return }
+        item.forwardPlaybackEndTime = edit?.trimEnd.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? .invalid
+        if let start = edit?.trimStart, seekToStart || player.currentTime().seconds < start {
+            player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         }
     }
 
@@ -390,11 +409,42 @@ public final class PlayerLayerView: NSView {
     }
 
     public func setEdit(_ edit: EditRecipe?, videoSize: CGSize) {
-        let edit = edit.flatMap { $0.geometry.isIdentity ? nil : $0.geometry }
+        var shape = edit?.geometry
+        shape?.trimStart = nil
+        shape?.trimEnd = nil
+        let edit = shape.flatMap { $0.isIdentity ? nil : $0 }
         guard edit != self.edit || videoSize != self.videoSize else { return }
         self.edit = edit
         self.videoSize = videoSize
         needsLayout = true
+        updateDisplayLink()
+    }
+
+    private var displayLink: CADisplayLink?
+
+    /// A keyframed crop moves with the video, redrawn every screen frame.
+    private func updateDisplayLink() {
+        let animated = (edit?.cropKeys?.count ?? 0) > 1 && window != nil
+        if animated, displayLink == nil {
+            let link = displayLink(target: self, selector: #selector(tick))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        } else if !animated {
+            displayLink?.invalidate()
+            displayLink = nil
+        }
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateDisplayLink()
+    }
+
+    @objc private func tick() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        place()
+        CATransaction.commit()
     }
 
     /// Fits the cropped, rotated picture into the view: `clip` is the part
@@ -406,8 +456,9 @@ public final class PlayerLayerView: NSView {
             return
         }
         let turned = edit.rotation % 180 == 0 ? videoSize : CGSize(width: videoSize.height, height: videoSize.width)
-        let crop = edit.crop ?? CGRect(x: 0, y: 0, width: 1, height: 1)
-        let kept = edit.shownSize(of: videoSize)
+        let time = player?.currentTime().seconds.nonNaN ?? 0
+        let crop = edit.crop(at: time) ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        let kept = CGSize(width: turned.width * crop.width, height: turned.height * crop.height)
         let scale = min(bounds.width / kept.width, bounds.height / kept.height)
         clip.bounds = CGRect(x: 0, y: 0, width: kept.width * scale, height: kept.height * scale)
         clip.position = CGPoint(x: bounds.midX, y: bounds.midY)

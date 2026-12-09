@@ -5,6 +5,8 @@ public struct TransportBarView: View {
     var player: AVPlayer
     @Binding var currentTime: Double
     @Binding var duration: Double
+    /// The trimmed part that plays; nil = all of it.
+    var playRange: ClosedRange<Double>? = nil
     /// Parts of the file in a persistent local cache, as fractions (0...1).
     var cached: [ClosedRange<Double>]
     /// Parts the player has loaded into memory, as fractions (0...1).
@@ -17,11 +19,13 @@ public struct TransportBarView: View {
     @State private var scrubPosition: Double = 0
 
     public init(player: AVPlayer, currentTime: Binding<Double>, duration: Binding<Double>,
+                playRange: ClosedRange<Double>? = nil,
                 cached: [ClosedRange<Double>] = [], buffered: [ClosedRange<Double>] = [],
                 isBuffering: Bool = false, bufferedAhead: Double? = nil) {
         self.player = player
         self._currentTime = currentTime
         self._duration = duration
+        self.playRange = playRange
         self.cached = cached
         self.buffered = buffered
         self.isBuffering = isBuffering
@@ -94,6 +98,22 @@ public struct TransportBarView: View {
                     .allowsHitTesting(false)
                     .help("Bright: cached on disk · Faint: loaded in memory")
             }
+            .overlay(alignment: .bottomLeading) {
+                if let r = playRange, duration > 0 {
+                    GeometryReader { g in
+                        let w = g.size.width - 4
+                        let a = CGFloat(min(r.lowerBound / duration, 1)) * w
+                        let b = CGFloat(min(r.upperBound / duration, 1)) * w
+                        Capsule().fill(Color.yellow.opacity(0.8))
+                            .frame(width: max(2, b - a), height: 2)
+                            .offset(x: 2 + a)
+                    }
+                    .frame(height: 2)
+                    .offset(y: 9)
+                    .allowsHitTesting(false)
+                    .help("The trimmed part that plays")
+                }
+            }
 
             Text(formatTime(duration))
                 .monospacedDigit()
@@ -152,6 +172,11 @@ public struct TransportBarView: View {
         if player.rate > 0 {
             player.pause()
         } else {
+            // From the trim's start when outside it, as at its end.
+            if let r = playRange, currentTime < r.lowerBound || currentTime >= min(r.upperBound, duration) - 0.1 {
+                player.seek(to: CMTime(seconds: r.lowerBound, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                currentTime = r.lowerBound
+            }
             player.play()
         }
     }

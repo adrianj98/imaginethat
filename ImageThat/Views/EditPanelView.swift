@@ -36,6 +36,8 @@ struct EditPanelView: View {
     /// The source can keep edits beside the photo (an edit recipe).
     let keepsEdits: Bool
     var isVideo = false
+    /// The video's playhead, for trim and keyframes.
+    var clock: VideoClock? = nil
     /// Sets the light and colour sliders to suit the photo.
     var onAuto: (() -> Void)? = nil
     var isAutoRunning = false
@@ -80,7 +82,7 @@ struct EditPanelView: View {
         let copy = Text("Save Copy").bold().foregroundColor(.white) + Text(" adds \(copyName) beside it.")
         if isVideo {
             return Text("Save").bold().foregroundColor(.white)
-                + Text(" keeps the rotation and crop beside the video. It plays that way here; the file itself isn't changed.")
+                + Text(" keeps the rotation, crop, keyframes and trim beside the video. It plays that way here; the file itself isn't changed.")
         }
         guard isSourceWritable else { return copy }
         let replace = Text("Replace").bold().foregroundColor(.white) + Text(" writes the edits into the original. ")
@@ -267,6 +269,14 @@ struct EditPanelView: View {
                 }
                 .buttonStyle(PillButtonStyle(dark: true, height: 36))
             }
+            if isVideo, let clock {
+                VideoTimingSection(pipeline: pipeline, clock: clock)
+            }
+            if pipeline.cropKeys == nil { aspectSection }
+        }
+    }
+
+    private var aspectSection: some View {
             VStack(alignment: .leading, spacing: 10) {
                 SectionHeading(title: "Aspect")
                 FlowLayout(spacing: 6) {
@@ -279,7 +289,6 @@ struct EditPanelView: View {
                     }
                 }
             }
-        }
     }
 
     private func chip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
@@ -296,6 +305,7 @@ struct EditPanelView: View {
     private func rotate(by degrees: Int) {
         // A crop is a fraction of the rotated frame, so it no longer applies.
         pipeline.cropRect = nil
+        pipeline.cropKeys = nil
         pipeline.rotation = (pipeline.rotation + degrees + 360) % 360
     }
 }

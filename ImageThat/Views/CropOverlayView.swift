@@ -8,6 +8,8 @@ struct CropOverlayView: View {
     var imageSize: CGSize
     /// Width / height to hold the selection to; nil = free.
     var aspect: CGFloat?
+    /// Told about each new selection.
+    var onSelect: ((CGRect) -> Void)? = nil
 
     var body: some View {
         GeometryReader { geo in
@@ -91,9 +93,11 @@ struct CropOverlayView: View {
         }
         let rect = CGRect(x: a.x, y: a.y, width: w, height: h).standardized
         guard rect.width > 4, rect.height > 4 else { return }
-        pipeline.cropRect = CGRect(x: (rect.minX - frame.minX) / frame.width,
-                                   y: (rect.minY - frame.minY) / frame.height,
-                                   width: rect.width / frame.width,
-                                   height: rect.height / frame.height)
+        let crop = CGRect(x: (rect.minX - frame.minX) / frame.width,
+                          y: (rect.minY - frame.minY) / frame.height,
+                          width: rect.width / frame.width,
+                          height: rect.height / frame.height)
+        pipeline.cropRect = crop
+        onSelect?(crop)
     }
 }

@@ -21,6 +21,11 @@ public final class ImageEditingPipeline: NSObject, ObservableObject {
     @Published var rotation: Int = 0          // 0, 90, 180, 270
     /// Crop as fractions (0…1) of the rotated image, top-left origin; nil = no crop.
     @Published var cropRect: CGRect? = nil
+    /// A video's crop keyframes; while there are any, `cropRect` is only the
+    /// crop on screen, at the playhead.
+    @Published var cropKeys: [CropKey]? = nil
+    @Published var trimStart: Double? = nil
+    @Published var trimEnd: Double? = nil
 
     /// The recipe the photo had when editing began (its saved edits, or none).
     private(set) var savedRecipe = EditRecipe()
@@ -38,7 +43,8 @@ public final class ImageEditingPipeline: NSObject, ObservableObject {
             r.saturation = saturation; r.vibrance = vibrance; r.warmth = warmth; r.tint = tint
             r.highlights = highlights; r.shadows = shadows; r.sharpness = sharpness
             r.vignette = vignette; r.look = look; r.lookAmount = lookAmount
-            r.rotation = rotation; r.crop = cropRect
+            r.rotation = rotation; r.crop = cropKeys?.first?.crop ?? cropRect
+            r.cropKeys = cropKeys; r.trimStart = trimStart; r.trimEnd = trimEnd
             return r
         }
         set {
@@ -47,6 +53,7 @@ public final class ImageEditingPipeline: NSObject, ObservableObject {
             tint = newValue.tint; highlights = newValue.highlights; shadows = newValue.shadows
             sharpness = newValue.sharpness; vignette = newValue.vignette; look = newValue.look
             lookAmount = newValue.lookAmount; rotation = newValue.rotation; cropRect = newValue.crop
+            cropKeys = newValue.cropKeys; trimStart = newValue.trimStart; trimEnd = newValue.trimEnd
         }
     }
 
@@ -54,6 +61,25 @@ public final class ImageEditingPipeline: NSObject, ObservableObject {
     func begin(with saved: EditRecipe?) {
         savedRecipe = saved ?? EditRecipe()
         recipe = savedRecipe
+    }
+
+    /// Makes `rect` the crop at `seconds`: a new keyframe, or the one there.
+    func setCropKey(at seconds: Double, _ rect: CGRect) {
+        var keys = cropKeys ?? []
+        if let i = keys.firstIndex(where: { abs($0.time - seconds) < 0.05 }) {
+            keys[i].crop = rect
+        } else {
+            keys.append(CropKey(time: seconds, crop: rect))
+            keys.sort { $0.time < $1.time }
+        }
+        cropKeys = keys
+        cropRect = rect
+    }
+
+    func removeCropKey(near seconds: Double) {
+        guard var keys = cropKeys, let i = keys.firstIndex(where: { abs($0.time - seconds) < 0.05 }) else { return }
+        keys.remove(at: i)
+        cropKeys = keys.isEmpty ? nil : keys
     }
 
     /// Reset all edits to defaults (an unedited photo, not the saved edits).

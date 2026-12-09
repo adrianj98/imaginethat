@@ -1075,3 +1075,10 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **What:** Edit works on videos, with only Rotate and Crop. Save keeps them in the same `.name.edit.json` beside the video, and the player turns and crops the picture as it plays (`PlayerLayerView.place`); the file isn't changed. Copy Frame, the grid thumbnail and the stay-in-edit-mode arrows follow the edits. No Save Copy or Replace for videos.
 - **Not done:** Android plays videos without these edits. Trimming by time wasn't part of this.
 - **Checked:** `make build`; no test suites run, at the user's request.
+
+## 2026-12-08 — Mac: crop keyframes and trim for videos, playback only
+- **Why:** the user asked for keyframes on the video crop (pan and zoom over time) and a trim tool.
+- **What:** the Crop panel for a video has Trim (Start Here, End Here, Clear) and Keyframes (a timeline with diamonds, previous/next, add, remove, remove all). With keyframes, dragging a crop at the playhead adds or changes the keyframe there; every keyframe keeps the first one's shape, and playback eases between them, redrawn every screen frame (`PlayerLayerView` display link). Trim makes playback start at the start point and stop at the end point (`forwardPlaybackEndTime`); the transport bar marks the trimmed part in yellow.
+- **Format:** new optional keys `cropKeys` (time + crop), `trimStart`, `trimEnd` in `.name.edit.json`; `crop` stays the first keyframe's, so stills and other apps still see a crop. Older recipes open unchanged.
+- **Kept simple:** one rotation for the whole video; ease-in/out only. The file is never changed. Android ignores these.
+- **Checked:** `make build`; no test suites run, at the user's request.

@@ -71,12 +71,22 @@ public final class VideoFrameGrabber: ObservableObject {
     private var output: AVPlayerItemVideoOutput?
     private var orientation: CGImagePropertyOrientation = .up
     private var sizeTask: Task<Void, Never>?
+    public let clock = VideoClock()
+    private var timeObserver: Any?
 
     public init() {}
 
     public func attach(_ player: AVPlayer) {
         detach()
         self.player = player
+        clock.player = player
+        clock.time = 0
+        clock.duration = 0
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self, weak player] time in
+            guard let self, let player else { return }
+            if let t = time.seconds.nonNaN, t != self.clock.time { self.clock.time = t }
+            if let d = player.currentItem?.duration.seconds.nonNaN, d != self.clock.duration { self.clock.duration = d }
+        }
         guard let item = player.currentItem else { return }
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -96,6 +106,9 @@ public final class VideoFrameGrabber: ObservableObject {
 
     public func detach() {
         sizeTask?.cancel()
+        if let timeObserver { player?.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        clock.player = nil
         if let output, let item = player?.currentItem, item.outputs.contains(output) {
             item.remove(output)
         }

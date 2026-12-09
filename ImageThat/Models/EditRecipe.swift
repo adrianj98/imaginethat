@@ -42,6 +42,13 @@ public struct EditRecipe: Codable, Equatable, Sendable {
     public var rotation: Int = 0
     /// Fractions (0…1) of the rotated image, top-left origin; nil = no crop.
     public var crop: CGRect?
+    /// A video's crop over time, by time; nil = `crop` throughout. The crop
+    /// pans and zooms between them. `crop` is kept as the first one's, for
+    /// what shows a still (thumbnails, apps that don't animate).
+    public var cropKeys: [CropKey]?
+    /// Seconds where a video starts and stops playing; nil = its own start, end.
+    public var trimStart: Double?
+    public var trimEnd: Double?
 
     public init() {}
 
@@ -58,7 +65,24 @@ public struct EditRecipe: Codable, Equatable, Sendable {
         var r = EditRecipe()
         r.rotation = rotation
         r.crop = crop
+        r.cropKeys = cropKeys
+        r.trimStart = trimStart
+        r.trimEnd = trimEnd
         return r
+    }
+
+    /// The crop `seconds` into a video, eased between its keyframes.
+    public func crop(at seconds: Double) -> CGRect? {
+        guard let keys = cropKeys, let first = keys.first, let last = keys.last else { return crop }
+        if seconds <= first.time { return first.crop }
+        if seconds >= last.time { return last.crop }
+        let i = keys.lastIndex { $0.time <= seconds } ?? 0
+        let a = keys[i], b = keys[i + 1]
+        let u = (seconds - a.time) / max(b.time - a.time, 0.001)
+        let e = CGFloat(u * u * (3 - 2 * u))
+        func mix(_ x: CGFloat, _ y: CGFloat) -> CGFloat { x + (y - x) * e }
+        return CGRect(x: mix(a.crop.minX, b.crop.minX), y: mix(a.crop.minY, b.crop.minY),
+                      width: mix(a.crop.width, b.crop.width), height: mix(a.crop.height, b.crop.height))
     }
 
     /// The size of a `size` picture once rotated and cropped.
@@ -77,6 +101,9 @@ public struct EditRecipe: Codable, Equatable, Sendable {
         r.vignette = vignette
         r.rotation = rotation
         r.crop = crop
+        r.cropKeys = cropKeys
+        r.trimStart = trimStart
+        r.trimEnd = trimEnd
         return r
     }
 
@@ -108,6 +135,7 @@ public struct EditRecipe: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version, exposure, brightness, contrast, saturation, vibrance, warmth, tint
         case highlights, shadows, sharpness, vignette, look, lookAmount, rotation, crop
+        case cropKeys, trimStart, trimEnd
     }
 
     public init(from decoder: Decoder) throws {
@@ -129,6 +157,23 @@ public struct EditRecipe: Codable, Equatable, Sendable {
         lookAmount = try c.decodeIfPresent(Float.self, forKey: .lookAmount) ?? d.lookAmount
         rotation = try c.decodeIfPresent(Int.self, forKey: .rotation) ?? d.rotation
         crop = try c.decodeIfPresent(CGRect.self, forKey: .crop)
+        cropKeys = try c.decodeIfPresent([CropKey].self, forKey: .cropKeys)
+            .map { $0.sorted { $0.time < $1.time } }.flatMap { $0.isEmpty ? nil : $0 }
+        trimStart = try c.decodeIfPresent(Double.self, forKey: .trimStart)
+        trimEnd = try c.decodeIfPresent(Double.self, forKey: .trimEnd)
+    }
+}
+
+/// A video's crop at one moment.
+public struct CropKey: Codable, Equatable, Sendable {
+    /// Seconds into the video.
+    public var time: Double
+    /// As `EditRecipe.crop`.
+    public var crop: CGRect
+
+    public init(time: Double, crop: CGRect) {
+        self.time = time
+        self.crop = crop
     }
 }
 

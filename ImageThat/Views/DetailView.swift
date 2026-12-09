@@ -147,6 +147,7 @@ public struct DetailView: View {
                         EditPanelView(pipeline: pipeline, mode: editMode, aspect: $cropAspect,
                                       fileName: item.name, isSourceWritable: appState.isSourceWritable,
                                       keepsEdits: recipeStore != nil, isVideo: isVideo,
+                                      clock: isVideo ? frameGrabber.clock : nil,
                                       onAuto: isVideo ? nil : runAuto, isAutoRunning: isAutoRunning, autoNote: autoNote)
                             // Until the next photo and its own edits are here.
                             .disabled(!editReady)
@@ -279,8 +280,15 @@ public struct DetailView: View {
                 }
 
                 if isCropping, isVideo, frameGrabber.displaySize != .zero {
-                    let turned = (liveVideoEdit ?? EditRecipe()).geometry.shownSize(of: frameGrabber.displaySize)
-                    CropOverlayView(pipeline: pipeline, imageSize: turned, aspect: cropAspect.ratio(for: turned))
+                    let size = frameGrabber.displaySize
+                    let turned = (liveVideoEdit?.rotation ?? 0) % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
+                    // Keyframes all keep the first one's shape.
+                    let locked = pipeline.cropKeys?.first.map { $0.crop.width * turned.width / max($0.crop.height * turned.height, 1) }
+                    CropOverlayView(pipeline: pipeline, imageSize: turned, aspect: locked ?? cropAspect.ratio(for: turned)) { rect in
+                        guard pipeline.cropKeys != nil else { return }
+                        frameGrabber.clock.pause()
+                        pipeline.setCropKey(at: frameGrabber.clock.now, rect)
+                    }
                 } else if isCropping, let shown = editedImage ?? currentImage {
                     CropOverlayView(pipeline: pipeline, imageSize: shown.size,
                                     aspect: cropAspect.ratio(for: shown.size))
@@ -403,7 +411,11 @@ public struct DetailView: View {
         if item.mediaType == .video {
             // As it plays: rotated and cropped.
             full = frameGrabber.currentFrame().flatMap { frame in
-                videoEdit.map { ImageEditingPipeline.render($0, source: frame) ?? frame } ?? frame
+                videoEdit.map { edit in
+                    var r = edit
+                    r.crop = edit.crop(at: frameGrabber.clock.now)
+                    return ImageEditingPipeline.render(r, source: frame) ?? frame
+                } ?? frame
             }
         } else if let image = shownImage, let cg = shownCG {
             full = MediaClipboard.upright(image, cgImage: cg)
@@ -733,8 +745,9 @@ public struct DetailView: View {
     /// being made (all of the picture while cropping), else as saved.
     private var videoEdit: EditRecipe? {
         guard isEditing else { return savedRecipe?.geometry }
-        var r = (liveVideoEdit ?? EditRecipe()).geometry
-        if isCropping { r.crop = nil }
+        // The whole picture and timeline, to crop and trim; only turned.
+        var r = EditRecipe()
+        r.rotation = liveVideoEdit?.rotation ?? 0
         return r
     }
 
