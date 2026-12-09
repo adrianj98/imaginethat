@@ -6,6 +6,10 @@ import SwiftUI
 final class AIEditSession: ObservableObject {
     @Published var instruction = ""
     @Published var quality: AIEditor.Quality = .standard
+    /// Also tell the model to keep the photo true to the original. Remembered.
+    @Published var realistic = UserDefaults.standard.object(forKey: "aiEditRealistic") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(realistic, forKey: "aiEditRealistic") }
+    }
     @Published var isRunning = false
     @Published var progress: AIEditor.Progress?
     @Published var problem: String?
@@ -137,6 +141,12 @@ struct AIEditSection: View {
                 }
                 Spacer(minLength: 0)
             }
+            Toggle(isOn: $session.realistic) {
+                Text("Keep it realistic").font(.system(size: 12))
+            }
+            .toggleStyle(.switch).controlSize(.mini)
+            .disabled(session.isRunning)
+            .help("Tells the model to change only what you asked and keep the rest as the original photo. Turn it off for a change of style, such as a painting or a cartoon.")
             if let sizeNote { note(sizeNote) }
 
             if session.isRunning {

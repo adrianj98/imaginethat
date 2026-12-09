@@ -43,6 +43,23 @@ enum AIEditTest {
         }
         let photo = EditRecipeTest.solid(width: 8, height: 8, r: 0, g: 0, b: 1)!
 
+        let plain = AIEditor.prompt(for: "  remove the hat ", realistic: false)
+        let real = AIEditor.prompt(for: "  remove the hat ", realistic: true)
+        check("without the switch the model gets what was typed", plain == "remove the hat", plain)
+        check("with it the model is also told to keep the photo as it is",
+              real == "remove the hat. " + AIEditor.realismPrompt && real.contains("Change only what is asked"), real)
+        check("a sentence that already ends is not given a second stop",
+              AIEditor.prompt(for: "Remove the hat!", realistic: true).hasPrefix("Remove the hat! Change"), "")
+        check("nothing typed stays nothing", AIEditor.prompt(for: "  ", realistic: true).isEmpty, "")
+        queue.add(title: "a.jpg", image: photo, instruction: "hat", quality: .draft, realistic: true) { _ in }
+        await settle()
+        check("the queue passes the fuller prompt on and lists what was typed",
+              fake.order == ["hat. " + AIEditor.realismPrompt] && queue.jobs.first?.instruction == "hat", "\(fake.order)")
+        queue.clear()
+        fake.with { $0.order = [] }
+        try? await Task.sleep(for: .milliseconds(350))
+        fake.with { $0.unloads = 0 }
+
         // Three in a row, the middle one fails, the last can't be saved.
         var saved: [Int] = []
         queue.add(title: "a.jpg", image: photo, instruction: "one", quality: .draft) { saved.append($0.width) }
@@ -223,8 +240,18 @@ enum AIEditTest {
         let seen = Seen()
         let started = Date()
         do {
-            let edited = try await AIEditor.shared.edit(image, instruction: "make the sky a pink sunset sky",
+            let typed = "make the sky a pink sunset sky"
+            let edited = try await AIEditor.shared.edit(image, instruction: AIEditor.prompt(for: typed, realistic: true),
                                                         quality: .draft, seed: 42, models: store) { seen.add($0) }
+            if ProcessInfo.processInfo.environment["IMAGETHAT_AI_COMPARE"] != nil {
+                // The same edit without the realism prompt, to compare by eye
+                // and by how far the part that wasn't asked about moved.
+                let bare = try await AIEditor.shared.edit(image, instruction: typed, quality: .draft, seed: 42, models: store)
+                try? EditRecipeTest.pngData(bare).write(to: URL(fileURLWithPath: output + ".plain.png"))
+                let before = AIEditor.prepared(image, quality: .draft)
+                print(String(format: "  lower half moved: %.4f with the realism prompt, %.4f without",
+                             lowerHalfChange(before, edited), lowerHalfChange(before, bare)))
+            }
             let took = Date().timeIntervalSince(started)
             print(String(format: "  edit took %.0f s", took))
             let want = AIEditor.resultSize(for: CGSize(width: image.width, height: image.height), maxPixels: 500_000)
@@ -313,5 +340,14 @@ enum AIEditTest {
         queue.add(title: "IMG_2050.jpg", image: photo, instruction: "turn the jacket red", quality: .standard) { _ in }
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))
         save(AIEditPreview.panel(models: installed, queue: queue), "ai-queue", dark: true)
+    }
+
+    /// Mean change per channel (0...1) over the lower half of two pictures.
+    static func lowerHalfChange(_ a: CGImage, _ b: CGImage) -> Double {
+        let w = 64, h = 64
+        guard let x = AIEditor.rgb(of: a, width: w, height: h), let y = AIEditor.rgb(of: b, width: w, height: h) else { return -1 }
+        var sum = 0
+        for i in (w * h / 2 * 3)..<(w * h * 3) { sum += abs(Int(x[i]) - Int(y[i])) }
+        return Double(sum) / Double(w * h / 2 * 3) / 255
     }
 }

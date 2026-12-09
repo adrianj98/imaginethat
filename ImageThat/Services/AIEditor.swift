@@ -123,6 +123,22 @@ public final class AIEditor: @unchecked Sendable {
         return ctx.makeImage() ?? image
     }
 
+    // MARK: - The prompt
+
+    /// Added to what the user typed when they want the photo kept true to
+    /// the original: the model otherwise tends to restyle the whole picture.
+    public static let realismPrompt = "Change only what is asked for and nothing else. Everything else stays identical "
+        + "to the original photo: the same people, faces, skin, hair, bodies and clothing, the same objects, background, "
+        + "framing, lighting and colours. Do not add, remove or alter anything that was not asked for. Photorealistic."
+
+    /// What the model is told for a typed instruction.
+    public static func prompt(for instruction: String, realistic: Bool) -> String {
+        var text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard realistic, !text.isEmpty else { return text }
+        if let last = text.last, !".!?".contains(last) { text += "." }
+        return text + " " + realismPrompt
+    }
+
     // MARK: - Editing
 
     /// The photo changed as `instruction` asks. `image` must be upright.

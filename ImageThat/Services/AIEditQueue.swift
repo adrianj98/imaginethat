@@ -32,6 +32,8 @@ public final class AIEditQueue: ObservableObject {
         public let title: String
         public let instruction: String
         public let quality: AIEditor.Quality
+        /// The model is also told to keep the photo true to the original.
+        public var realistic = false
         /// Its result is saved by the queue rather than shown in the editor.
         public let saves: Bool
         public var state: State = .waiting
@@ -90,9 +92,9 @@ public final class AIEditQueue: ObservableObject {
     /// Adds an edit to run in the background. `save` is given the result and
     /// stores it; if it throws, the edit is listed as failed with its reason.
     @discardableResult
-    public func add(title: String, image: CGImage, instruction: String, quality: AIEditor.Quality,
+    public func add(title: String, image: CGImage, instruction: String, quality: AIEditor.Quality, realistic: Bool = false,
                     save: @escaping @MainActor (CGImage) async throws -> Void) -> UUID {
-        let job = Job(id: UUID(), title: title, instruction: instruction, quality: quality, saves: true)
+        let job = Job(id: UUID(), title: title, instruction: instruction, quality: quality, realistic: realistic, saves: true)
         enqueue(job, Work(image: image, finish: { result in
             do {
                 try await save(try result.get())
@@ -108,9 +110,9 @@ public final class AIEditQueue: ObservableObject {
     /// to show. Throws `AIEditError.cancelled` after `cancel(id)`. It leaves
     /// the list when it ends.
     public func result(id: UUID = UUID(), title: String, image: CGImage, instruction: String, quality: AIEditor.Quality,
-                       progress: @escaping @MainActor (AIEditor.Progress) -> Void = { _ in }) async throws -> CGImage {
+                       realistic: Bool = false, progress: @escaping @MainActor (AIEditor.Progress) -> Void = { _ in }) async throws -> CGImage {
         try await withCheckedThrowingContinuation { continuation in
-            let job = Job(id: id, title: title, instruction: instruction, quality: quality, saves: false)
+            let job = Job(id: id, title: title, instruction: instruction, quality: quality, realistic: realistic, saves: false)
             enqueue(job, Work(image: image, finish: { result in
                 continuation.resume(with: result)
                 return nil
@@ -164,7 +166,8 @@ public final class AIEditQueue: ObservableObject {
         Task {
             let result: Result<CGImage, Error>
             do {
-                result = .success(try await run(item.image, next.instruction, next.quality) { progress in
+                let prompt = AIEditor.prompt(for: next.instruction, realistic: next.realistic)
+                result = .success(try await run(item.image, prompt, next.quality) { progress in
                     Task { @MainActor [weak self] in self?.report(id, progress) }
                 })
             } catch {

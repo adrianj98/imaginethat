@@ -837,7 +837,7 @@ public struct DetailView: View {
         guard let base = editSourceCG, let photo = originalCG, !ai.isRunning else { return }
         let instruction = ai.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !instruction.isEmpty else { return }
-        let recipe = pipeline.recipe, quality = ai.quality, session = ai
+        let recipe = pipeline.recipe, quality = ai.quality, realistic = ai.realistic, session = ai
         let id = UUID(), title = appState.selectedItem?.name ?? ""
         ai.jobID = id
         ai.isRunning = true
@@ -851,7 +851,7 @@ public struct DetailView: View {
                     throw AIEditError.failed("the photo could not be read")
                 }
                 let result = try await AIEditQueue.shared.result(id: id, title: title, image: shown, instruction: instruction,
-                                                                 quality: quality) { progress in
+                                                                 quality: quality, realistic: realistic) { progress in
                     if session.jobID == id { session.progress = progress }
                 }
                 // The photo may have changed, or editing ended, while it worked.
@@ -882,7 +882,7 @@ public struct DetailView: View {
               let source = appState.mediaSource as? WritableMediaSource else { return }
         let instruction = ai.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !instruction.isEmpty else { return }
-        let recipe = pipeline.recipe, quality = ai.quality, appState = appState
+        let recipe = pipeline.recipe, quality = ai.quality, realistic = ai.realistic, appState = appState
         let format = item.url.pathExtension.lowercased() == "png" ? "png" : "jpeg"
         ai.instruction = ""
         ai.problem = nil
@@ -891,7 +891,8 @@ public struct DetailView: View {
                 ai.problem = "The photo could not be read."
                 return
             }
-            AIEditQueue.shared.add(title: item.name, image: shown, instruction: instruction, quality: quality) { result in
+            AIEditQueue.shared.add(title: item.name, image: shown, instruction: instruction, quality: quality,
+                                   realistic: realistic) { result in
                 let original = try await source.originalData(for: item)
                 let data = await Task.detached(priority: .userInitiated) {
                     ImageEditingPipeline.exportData(EditRecipe(), source: result, format: format, original: original)
