@@ -12,6 +12,8 @@ public struct DetailView: View {
     @State private var originalCG: CGImage?
     /// The edits saved beside the photo, shown on top of the original.
     @State private var savedRecipe: EditRecipe?
+    /// Clicking an edited photo shows the original, until the next click.
+    @State private var showsOriginal = false
     @State private var isAutoRunning = false
     @State private var autoNote: String?
     @State private var isLoadingMedia = false
@@ -83,6 +85,18 @@ public struct DetailView: View {
                     .accessibilityAddTraits(.updatesFrequently)
             }
 
+            if showingOriginal {
+                Label("Original — click to see the edits", systemImage: "photo")
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
+                    .glassCapsule(dark: true)
+                    .padding(.bottom, isEditing ? 60 : 32)
+                    .padding(.trailing, trailingInset - 16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(false)
+            }
+
             if !isEditing && !isSelecting {
                 // Navigation arrows (auto-hide on mouse idle, but stay
                 // visible while the mouse is hovering over either button)
@@ -129,7 +143,7 @@ public struct DetailView: View {
                                       onAuto: runAuto, isAutoRunning: isAutoRunning, autoNote: autoNote)
                     } else if showInfo {
                         ItemInfoCard(item: item, dark: true,
-                                     image: item.mediaType == .image ? sourceCGImage : nil,
+                                     image: item.mediaType == .image ? shownCG : nil,
                                      loadsImage: false,
                                      location: locationLabel,
                                      footnote: infoFootnote(for: item))
@@ -205,7 +219,10 @@ public struct DetailView: View {
         }
         .onReceive(pipeline.objectWillChange) { _ in
             // objectWillChange fires before the value lands; render after it.
-            DispatchQueue.main.async { updateEditedImage() }
+            DispatchQueue.main.async {
+                showsOriginal = false
+                updateEditedImage()
+            }
         }
         .onChange(of: editMode) { _, _ in updateEditedImage() }
         .onChange(of: cropAspect) { _, _ in updateEditedImage() }
@@ -265,6 +282,10 @@ public struct DetailView: View {
                                          y: location.y - stageSize.height / 2)
                 withAnimation(.easeOut(duration: 0.2)) { zoom.toggle(at: fromCentre, in: stageSize) }
             }
+            .onTapGesture {
+                guard hasEdits, !isCropping, !isSelecting else { return }
+                showsOriginal.toggle()
+            }
             .onScrollWheel { delta in
                 guard !isCropping, !isSelecting else { return }
                 zoom.zoom(by: 1 - delta.scrollingDeltaY * 0.01, in: stageSize)
@@ -308,7 +329,7 @@ public struct DetailView: View {
         if item.mediaType == .video {
             return frameGrabber.displaySize == .zero ? nil : frameGrabber.displaySize
         }
-        guard let image = currentImage, let cg = sourceCGImage else { return nil }
+        guard let image = shownImage, let cg = shownCG else { return nil }
         // Same rule as MediaClipboard.upright: pixels may be stored unrotated.
         let w = CGFloat(cg.width), h = CGFloat(cg.height)
         let matches = (w > h) == (image.size.width > image.size.height) || image.size.width == image.size.height
@@ -357,7 +378,7 @@ public struct DetailView: View {
         let full: CGImage?
         if item.mediaType == .video {
             full = frameGrabber.currentFrame()
-        } else if let image = currentImage, let cg = sourceCGImage {
+        } else if let image = shownImage, let cg = shownCG {
             full = MediaClipboard.upright(image, cgImage: cg)
         } else {
             full = nil
@@ -450,6 +471,19 @@ public struct DetailView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if savedRecipe != nil {
+                    Button { showsOriginal.toggle() } label: {
+                        Label(showsOriginal ? "Original" : "Edited", systemImage: "slider.horizontal.3")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Glass.edited)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSelecting)
+                    .padding(.leading, 6)
+                    .fixedSize()
+                    .help(showsOriginal ? "Show the edited photo" : "This photo has edits. Show the original")
+                }
                 Text(appState.currentItemLabel)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
@@ -513,8 +547,8 @@ public struct DetailView: View {
                     isEditing = true
                     pipeline.begin(with: savedRecipe)
                 }
-                .disabled(appState.selectedItem?.mediaType != .image)
-                .opacity(appState.selectedItem?.mediaType == .image ? 1 : 0.4)
+                .disabled(appState.selectedItem?.mediaType != .image || originalCG == nil)
+                .opacity(appState.selectedItem?.mediaType == .image && originalCG != nil ? 1 : 0.4)
                 GlassIconButton(systemImage: "sidebar.right", help: showInfo ? "Hide Info" : "Show Info", isOn: showInfo, dark: true) {
                     withAnimation(.easeOut(duration: 0.2)) { showInfo.toggle() }
                 }
@@ -616,13 +650,25 @@ public struct DetailView: View {
         return size.isEmpty ? "Edits preview live" : "Edits preview live · \(size)"
     }
 
+    /// The photo has edits, saved or in progress, to compare with the original.
+    private var hasEdits: Bool {
+        guard appState.selectedItem?.mediaType == .image, originalImage != nil else { return false }
+        return isEditing ? pipeline.isModified : savedRecipe != nil
+    }
+
+    private var showingOriginal: Bool { showsOriginal && hasEdits && !isCropping && !isLoadingMedia }
+
+    /// What the viewer shows, and Copy copies.
+    private var shownImage: NSImage? { showingOriginal ? originalImage : currentImage }
+    private var shownCG: CGImage? { showingOriginal ? originalCG : sourceCGImage }
+
     @ViewBuilder
     private var imageView: some View {
         if isLoadingMedia {
             ProgressView()
                 .progressViewStyle(.circular)
                 .scaleEffect(1.5)
-        } else if let image = editedImage ?? currentImage {
+        } else if let image = showingOriginal ? originalImage : editedImage ?? currentImage {
             Image(nsImage: image)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
@@ -685,17 +731,16 @@ public struct DetailView: View {
 
     private func loadCurrentImage() {
         savedRecipe = nil
+        showsOriginal = false
+        isLoadingMedia = false
         guard let item = appState.selectedItem, item.mediaType == .image else {
-            currentImage = nil
-            sourceCGImage = nil
-            originalImage = nil
-            originalCG = nil
+            show(nil)
             return
         }
 
         // Use preloaded image if available for instant display
         if let preloaded = appState.popPreloadedImage(for: item) {
-            setCurrentImage(preloaded, for: item)
+            show(preloaded)
             scheduleNextPreload()
             return
         }
@@ -705,49 +750,33 @@ public struct DetailView: View {
         originalCG = nil
         Task(priority: .userInitiated) {
             guard let source = appState.mediaSource else { return }
-            do {
-                let image = try await source.loadImage(for: item)
-                setCurrentImage(image, for: item)
-            } catch {
-                self.currentImage = nil
-                self.sourceCGImage = nil
-                self.originalImage = nil
-                self.originalCG = nil
-            }
+            let photo = try? await LoadedPhoto.load(item, from: source)
+            // Another photo may have been opened meanwhile.
+            guard appState.selectedItem?.id == item.id else { return }
+            show(photo)
             isLoadingMedia = false
             scheduleNextPreload()
         }
     }
 
-    private func setCurrentImage(_ image: NSImage, for item: MediaItem) {
-        var cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        if cg == nil, let tiffData = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiffData) {
-            cg = bitmap.cgImage
+    /// Puts a photo on screen with its saved edits; nil clears the screen.
+    private func show(_ photo: LoadedPhoto?) {
+        originalImage = photo?.original
+        originalCG = photo?.originalCG
+        savedRecipe = photo?.recipe
+        if let edited = photo?.editedCG {
+            currentImage = NSImage(cgImage: edited, size: .zero)
+            sourceCGImage = edited
+        } else {
+            currentImage = photo?.original
+            sourceCGImage = photo?.originalCG
         }
-        // Editing works on these pixels, so they have to be the right way up.
-        if let raw = cg { cg = MediaClipboard.upright(image, cgImage: raw) ?? raw }
-        originalImage = image
-        originalCG = cg
-        currentImage = image
-        sourceCGImage = cg
-        loadSavedRecipe(for: item)
     }
 
     /// The source that keeps edit recipes, when the photo can have them.
     private var recipeStore: EditRecipeStore? {
         guard appState.isSourceWritable else { return nil }
         return appState.mediaSource as? EditRecipeStore
-    }
-
-    /// Shows the photo with the edits saved beside it, if it has any.
-    private func loadSavedRecipe(for item: MediaItem) {
-        guard let store = appState.mediaSource as? EditRecipeStore else { return }
-        Task {
-            guard let recipe = try? await store.loadEditRecipe(for: item), !recipe.isIdentity,
-                  appState.selectedItem?.url == item.url, !isEditing else { return }
-            savedRecipe = recipe
-            await showEdits(recipe)
-        }
     }
 
     /// Puts the original with `recipe` on screen (the original alone for nil).
@@ -830,8 +859,10 @@ public struct DetailView: View {
             appState.invalidateThumbnail(for: item)
             guard appState.selectedItem?.url == item.url else { return }
             savedRecipe = recipe.isIdentity ? nil : recipe
-            resetEditingState()
+            // First, so the old picture doesn't show when the preview goes.
             await showEdits(savedRecipe)
+            guard appState.selectedItem?.url == item.url else { return }
+            resetEditingState()
         } catch {
             appState.errorMessage = "Failed to save edits: \(error.localizedDescription)"
         }
@@ -860,8 +891,8 @@ public struct DetailView: View {
                 originalImage = NSImage(cgImage: baked, size: .zero)
             }
             savedRecipe = nil
-            resetEditingState()
             await showEdits(nil)
+            resetEditingState()
         } catch {
             appState.errorMessage = "Failed to save image: \(error.localizedDescription)"
         }

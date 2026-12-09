@@ -1035,3 +1035,11 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Why:** the user tried the new editing, said it looks good, and asked to push and release.
 - **What:** Go photo editing on Mac and Android, colour-correction presets, the Android editor work and the black-video fix. Pushed `main`, then tag `v0.8.0` (Android APK and web server; the Mac app isn't part of releases).
 - **Emulator (pixel6):** preset, crop by a corner and Save worked; no crashes.
+
+## 2026-12-08 — Mac: edited photos open edited, click for the original, edited badge
+- **Why:** the user saw the original flash before its edits, and asked to click a photo to see the original and for an icon on edited ones.
+- **No flash:** a photo and its saved edits load and render together (`Services/LoadedPhoto.swift`), also when the next photo is preloaded. After Save or Replace, the finished picture is in place before the live preview goes. A slow load can no longer put its picture over a newer photo.
+- **Click:** one click on an edited photo shows the original, another goes back; also while editing (not while cropping). Copy copies what is shown. Double-click still zooms.
+- **Badge:** a sliders icon on edited photos in the grid, and an "Edited" button by the name in the viewer.
+- **Checked:** `make build`; no test suites run, at the user's request.
+- **v0.8.0 checks on GitHub:** the release built. core CI fails on the formatting of `vault/copy_test.go`, as it did for v0.7.0; webserver CI failed on `TestCopyFaultsDriveCancelDuringStall`.

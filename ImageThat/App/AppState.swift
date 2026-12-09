@@ -23,6 +23,8 @@ public class AppState: ObservableObject {
     @Published public var selectedIndex: Int = 0
     /// Counts a photo's edits, so its thumbnail is drawn again.
     @Published public private(set) var thumbnailRevisions: [MediaItem.ID: Int] = [:]
+    /// Photos known to have saved edits, for the badge in the grid.
+    @Published public private(set) var editedItems: Set<MediaItem.ID> = []
     @Published public var viewMode: ViewMode = .grid
     @Published public var isLoading = false
     @Published public var errorMessage: String?
@@ -61,7 +63,7 @@ public class AppState: ObservableObject {
     private var currentLoadTask: Task<Void, Never>?
 
     /// Preloaded full images for instant navigation (next item only, evicted on navigation)
-    private var imagePreloadCache: [MediaItem.ID: NSImage] = [:]
+    private var imagePreloadCache: [MediaItem.ID: LoadedPhoto] = [:]
     /// The engine prefetch of the next video into the network cache.
     private var videoPrefetch: (id: MediaItem.ID, task: Task<Void, Never>)?
     /// Bumped whenever prefetched media is dropped, so a load that finishes
@@ -230,13 +232,13 @@ public class AppState: ObservableObject {
         guard imagePreloadCache[item.id] == nil, item.mediaType == .image,
               let source = mediaSource else { return }
         let generation = prefetchGeneration
-        guard let image = try? await source.loadImage(for: item),
+        guard let photo = try? await LoadedPhoto.load(item, from: source),
               generation == prefetchGeneration else { return }
         // Only the latest prefetch is kept, so skipped images don't pile up.
-        imagePreloadCache = [item.id: image]
+        imagePreloadCache = [item.id: photo]
     }
 
-    public func popPreloadedImage(for item: MediaItem) -> NSImage? {
+    public func popPreloadedImage(for item: MediaItem) -> LoadedPhoto? {
         imagePreloadCache.removeValue(forKey: item.id)
     }
 
@@ -679,14 +681,21 @@ public class AppState: ObservableObject {
         let revision = thumbnailRevisions[item.id]
         guard var image = await originalThumbnail(for: item, size: size, source: source) else { return nil }
         // The caches below keep the original's preview; its edits go on top.
+        var isEdited = false
         if item.mediaType == .image, let store = source as? EditRecipeStore,
            let recipe = try? await store.loadEditRecipe(for: item), !recipe.isIdentity,
            let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            isEdited = true
             let edited = await Task.detached(priority: .utility) { EditPixels(cg)?.render(recipe) }.value
             if let edited { image = NSImage(cgImage: edited, size: .zero) }
         }
         // Edited again meanwhile: this one is already out of date.
-        if thumbnailRevisions[item.id] == revision { thumbnailCache.set(image, for: item.id) }
+        if thumbnailRevisions[item.id] == revision {
+            thumbnailCache.set(image, for: item.id)
+            if isEdited != editedItems.contains(item.id) {
+                if isEdited { editedItems.insert(item.id) } else { editedItems.remove(item.id) }
+            }
+        }
         return image
     }
 

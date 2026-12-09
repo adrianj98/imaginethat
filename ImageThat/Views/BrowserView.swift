@@ -219,6 +219,14 @@ public struct ThumbnailCell: View {
                     .frame(width: 22, height: 22)
                     .background(.regularMaterial, in: Circle())
                     .padding(10)
+            } else if appState.editedItems.contains(item.id) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 10, weight: .bold))
+                    .frame(width: 22, height: 22)
+                    .background(.regularMaterial, in: Circle())
+                    .padding(10)
+                    .help("Edited")
+                    .accessibilityLabel("Edited")
             }
         }
         .overlay(alignment: .topTrailing) {
