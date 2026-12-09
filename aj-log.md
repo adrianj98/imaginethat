@@ -959,3 +959,12 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Fix, so it reads the same on every source:** a 405 on a raw write is now `remote.ErrServerCantWrite`, a kind of `vault.ErrReadOnlyBackend`, with new return code -14. The Mac says "this server doesn't accept changes; update imagethat-web on it to v0.6.0 or later". Android shows the Go error text, which says the same.
 - **Real fix:** update the server to v0.6.0 or later; that release already has the binaries.
 - **Tests:** `TestStatusServerCantWrite` (failed first); client-decrypt recipe save/replace/remove in `RemoteServerTest`. **Checked:** `make core-test`, `make golib-test` (76/0), `make web-test`, `make build`, `make test-logic` 190/0 (before the Go change).
+
+## 2026-12-08 — Research: opt-in, downloadable AI models for editing on the device
+Research only, asked for as "how we could download a llm to do image manipulation locally, such as opt in to download it". No dependencies or app code added. Findings: `docs/superpowers/specs/2026-12-08-local-ai-editing-research.md`.
+- **Why a doc and no code:** the request covers three different things (single-purpose tools, a vision model that fills in the edit recipe, generative instruction editing) and the user hasn't chosen between them.
+- **Recommended:** one download manager in the Go core (`core/models`), shipped first with DDColor tiny colorize on the Mac through ONNX Runtime (135 MB). Then typed adjustments that produce a recipe (Apple's built-in model on macOS 27, else Gemma 4 E2B, about 3.4 GB). Generative edits last and Mac only (FLUX.2 klein 4B, about 5 GB).
+- **Why these models:** all are Apache-2.0, MIT or BSD for code and weights and not gated, so nothing changes if the app is later distributed. Non-commercial ones (FLUX Kontext, DreamLite, CodeFormer, RMBG, FastVLM) are ruled out in the doc.
+- **AI results** are stored with the existing Save Copy or Replace; no new layer format.
+- **Not checked:** no model was downloaded or run, and nothing was timed: the Mac was at load 57. Speeds in the doc are vendors' or uploaders' figures. The doc lists what else is unverified.
+- **How:** four web research agents in parallel (generative editors, vision models and OS-provided ones, single-purpose models, download mechanics); no project or personal details were sent in searches.
