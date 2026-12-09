@@ -47,6 +47,8 @@ public struct DetailView: View {
     @State private var editMode: EditMode = .adjust
     @State private var cropAspect: CropAspect = .free
     @State private var isSaving = false
+    /// Set while moving to another photo without leaving edit mode.
+    @State private var keepsEditing = false
 
     @AppStorage("viewerShowInfo") private var showInfo = true
 
@@ -97,17 +99,18 @@ public struct DetailView: View {
                     .allowsHitTesting(false)
             }
 
-            if !isEditing && !isSelecting {
+            // Not while cropping, where they would be in the way of the crop.
+            if !isCropping && !isSelecting {
                 // Navigation arrows (auto-hide on mouse idle, but stay
                 // visible while the mouse is hovering over either button)
                 HStack {
-                    navButton(systemName: "chevron.left", help: "Previous", enabled: appState.selectedIndex > 0) {
-                        appState.navigatePrevious()
+                    navButton(systemName: "chevron.left", help: "Previous", enabled: canStep(-1)) {
+                        step(-1)
                     }
                     .onHover { hovering in handleArrowHover(hovering) }
                     Spacer()
-                    navButton(systemName: "chevron.right", help: "Next", enabled: appState.selectedIndex < appState.mediaItems.count - 1) {
-                        appState.navigateNext()
+                    navButton(systemName: "chevron.right", help: "Next", enabled: canStep(1)) {
+                        step(1)
                     }
                     .onHover { hovering in handleArrowHover(hovering) }
                 }
@@ -141,6 +144,8 @@ public struct DetailView: View {
                                       fileName: item.name, isSourceWritable: appState.isSourceWritable,
                                       keepsEdits: recipeStore != nil,
                                       onAuto: runAuto, isAutoRunning: isAutoRunning, autoNote: autoNote)
+                            // Until the next photo and its own edits are here.
+                            .disabled(originalCG == nil)
                     } else if showInfo {
                         ItemInfoCard(item: item, dark: true,
                                      image: item.mediaType == .image ? shownCG : nil,
@@ -172,11 +177,11 @@ public struct DetailView: View {
         .focusEffectDisabled()
         .onKeyPress(phases: .down) { keyPress in
             if shortcuts.matches(keyPress, action: .previousImage) {
-                appState.navigatePrevious()
+                step(-1)
                 return .handled
             }
             if shortcuts.matches(keyPress, action: .nextImage) {
-                appState.navigateNext()
+                step(1)
                 return .handled
             }
             if shortcuts.matches(keyPress, action: .toggleFullScreen) {
@@ -207,7 +212,15 @@ public struct DetailView: View {
         .onCopyCommand { copyItemProviders() }
         .onChange(of: appState.selectedIndex) { _, _ in
             endSelecting()
-            resetEditingState()
+            if keepsEditing {
+                editPreview.stop()
+                editedImage = nil
+                autoNote = nil
+                pipeline.clear()
+            } else {
+                resetEditingState()
+            }
+            keepsEditing = false
             zoom.reset()
             loadCurrentImage()
         }
@@ -771,6 +784,53 @@ public struct DetailView: View {
             currentImage = photo?.original
             sourceCGImage = photo?.originalCG
         }
+        // Reached without leaving edit mode: carry on from its own edits.
+        if isEditing, photo != nil { pipeline.begin(with: savedRecipe) }
+    }
+
+    /// Where the arrows lead. Videos can't be edited, so editing skips them.
+    private func stepTarget(_ by: Int) -> Int? {
+        var i = appState.selectedIndex + by
+        while appState.mediaItems.indices.contains(i) {
+            if !isEditing || appState.mediaItems[i].mediaType == .image { return i }
+            i += by
+        }
+        return nil
+    }
+
+    private func canStep(_ by: Int) -> Bool { stepTarget(by) != nil }
+
+    /// To the previous (-1) or next (1) item. Editing carries on there, once
+    /// this photo's edits are saved beside it; if they can't be, it stays here.
+    private func step(_ by: Int) {
+        guard !isSaving, let target = stepTarget(by) else { return }
+        guard isEditing else {
+            appState.selectedIndex = target
+            return
+        }
+        guard originalCG != nil, pipeline.hasUnsavedChanges else {
+            keepsEditing = true
+            appState.selectedIndex = target
+            return
+        }
+        guard let item = appState.selectedItem, let store = recipeStore else {
+            appState.errorMessage = "Edits can't be saved automatically here. Use Save Copy or Cancel first."
+            return
+        }
+        let recipe = pipeline.recipe
+        let targetID = appState.mediaItems[target].id
+        save {
+            do {
+                try await store.saveEditRecipe(recipe, for: item)
+                appState.invalidateThumbnail(for: item)
+                guard isEditing, appState.selectedItem?.id == item.id,
+                      let index = appState.mediaItems.firstIndex(where: { $0.id == targetID }) else { return }
+                keepsEditing = true
+                appState.selectedIndex = index
+            } catch {
+                appState.errorMessage = "Failed to save edits: \(error.localizedDescription)"
+            }
+        }
     }
 
     /// The source that keeps edit recipes, when the photo can have them.
@@ -847,12 +907,14 @@ public struct DetailView: View {
         Task {
             await work()
             isSaving = false
+            // Being disabled took the keyboard away; the arrows need it.
+            viewerFocused = true
         }
     }
 
     /// Keeps the original and saves the edits beside it.
     private func saveRecipe() async {
-        guard let item = appState.selectedItem, let store = recipeStore else { return }
+        guard originalCG != nil, let item = appState.selectedItem, let store = recipeStore else { return }
         let recipe = pipeline.recipe
         do {
             try await store.saveEditRecipe(recipe, for: item)

@@ -664,6 +664,8 @@ public class AppState: ObservableObject {
     public func invalidateThumbnail(for item: MediaItem) {
         thumbnailCache.remove(for: item.id)
         thumbnailRevisions[item.id, default: 0] += 1
+        // A preload may hold the photo as it was before this edit.
+        dropPrefetched()
     }
 
     public func insertMediaItem(_ item: MediaItem, after existing: MediaItem) {

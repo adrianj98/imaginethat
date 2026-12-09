@@ -1043,3 +1043,9 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Badge:** a sliders icon on edited photos in the grid, and an "Edited" button by the name in the viewer.
 - **Checked:** `make build`; no test suites run, at the user's request.
 - **v0.8.0 checks on GitHub:** the release built. core CI fails on the formatting of `vault/copy_test.go`, as it did for v0.7.0; webserver CI failed on `TestCopyFaultsDriveCancelDuringStall`.
+
+## 2026-12-08 — Mac: keep editing from photo to photo, saving automatically
+- **Why:** the user asked to stay in edit mode when going to the next image, with the edits saved. Before, the arrow keys left edit mode and silently dropped unsaved edits.
+- **What:** in edit mode the arrow keys and on-screen arrows save the edits beside the photo (as Save does; the original is untouched), then open the next photo in the same tab. Videos are skipped. If saving fails, or the source can't keep edits, it stays on the photo and says so. The panel is off until the next photo and its own edits have loaded.
+- **Preloads** are dropped when a photo's edits are saved: one started earlier could otherwise bring back the old edits, to be saved over the new ones.
+- **Checked:** `make build`; no test suites run, at the user's request.
