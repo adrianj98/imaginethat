@@ -756,9 +756,8 @@ public struct DetailView: View {
         guard isCropping, isVideo, !previewsVideoEdit, frameGrabber.displaySize != .zero else { return nil }
         let size = frameGrabber.displaySize
         let turned = (liveVideoEdit?.rotation ?? 0) % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
-        // Keyframes all keep the first one's shape.
-        let locked = pipeline.cropKeys?.first.map { $0.crop.width * turned.width / max($0.crop.height * turned.height, 1) }
-        return AnyView(CropOverlayView(pipeline: pipeline, imageSize: turned, aspect: locked ?? cropAspect.ratio(for: turned)) { rect in
+        // Each keyframe has its own shape, held only to the Aspect chosen; playback eases between them.
+        return AnyView(CropOverlayView(pipeline: pipeline, imageSize: turned, aspect: cropAspect.ratio(for: turned)) { rect in
             guard pipeline.cropKeys != nil else { return }
             frameGrabber.clock.pause()
             pipeline.setCropKey(at: frameGrabber.clock.now, rect)

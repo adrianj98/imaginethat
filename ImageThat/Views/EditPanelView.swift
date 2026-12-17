@@ -285,7 +285,7 @@ struct EditPanelView: View {
             if isVideo, let clock {
                 VideoTimingSection(pipeline: pipeline, clock: clock)
             }
-            if pipeline.cropKeys == nil { aspectSection }
+            aspectSection
         }
     }
 
@@ -297,7 +297,8 @@ struct EditPanelView: View {
                         let on = option == aspect
                         chip(option.rawValue, on: on) {
                             aspect = option
-                            pipeline.cropRect = nil
+                            // A keyframed crop stays; the shape holds for the next frame drawn.
+                            if pipeline.cropKeys == nil { pipeline.cropRect = nil }
                         }
                     }
                 }

@@ -1137,3 +1137,8 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Why:** the user asked for a toggle between seeing the full video and seeing the edited zoom as it will actually look.
 - **What:** a "Show" row at the top of the video crop panel. Full Video (as before, and what editing opens with) shows all of the picture with the crop frame to drag. Preview plays the video cropped and following its keyframes, as it will look, with no crop frame; the whole timeline stays, so trim is not applied in the preview. It goes back to Full Video on the next file or on leaving the edit.
 - **Checked:** `make build`. Not tried in the running app.
+
+## 2026-12-17 — Mac: keyframed crops no longer forced to one shape
+- **Why:** the user asked not to force an aspect ratio on keyframes. Every keyframe was held to the first one's shape.
+- **What:** each keyframe can have its own size and shape; the Aspect chips show with keyframes too and only hold the frame being drawn (Free by default). Playback already eased width and height separately, on the Mac and on Android, so the picture's shape changes smoothly between keyframes. Picking an Aspect no longer clears a keyframed crop.
+- **Checked:** `make build`. Not tried in the running app.

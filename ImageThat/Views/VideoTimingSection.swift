@@ -130,7 +130,7 @@ struct VideoTimingSection: View {
                 .buttonStyle(PillButtonStyle(dark: true, height: 32))
                 Text(keys.isEmpty
                      ? "Add a keyframe to animate the crop. Then move the playhead and drag a new crop: each one becomes a keyframe, and playback pans and zooms between them."
-                     : "Move the playhead and drag a crop to add or change a keyframe. Every keyframe keeps the first one's shape.")
+                     : "Move the playhead and drag a crop to add or change a keyframe. Each can have its own size and shape; playback eases between them.")
                     .font(.system(size: 11))
                     .foregroundStyle(Glass.label)
                     .fixedSize(horizontal: false, vertical: true)
