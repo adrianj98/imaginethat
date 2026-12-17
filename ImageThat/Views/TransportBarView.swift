@@ -15,6 +15,8 @@ public struct TransportBarView: View {
     var isBuffering: Bool
     /// Seconds loaded past the playhead, or nil before anything is loaded.
     var bufferedAhead: Double?
+    /// Told where each seek made here is going, before it lands.
+    var willSeek: ((Double) -> Void)? = nil
     @State private var isScrubbing = false
     @State private var scrubPosition: Double = 0
     /// A scrub's seek is under way; the next one waits for it.
@@ -23,7 +25,8 @@ public struct TransportBarView: View {
     public init(player: AVPlayer, currentTime: Binding<Double>, duration: Binding<Double>,
                 playRange: ClosedRange<Double>? = nil,
                 cached: [ClosedRange<Double>] = [], buffered: [ClosedRange<Double>] = [],
-                isBuffering: Bool = false, bufferedAhead: Double? = nil) {
+                isBuffering: Bool = false, bufferedAhead: Double? = nil, willSeek: ((Double) -> Void)? = nil) {
+        self.willSeek = willSeek
         self.player = player
         self._currentTime = currentTime
         self._duration = duration
@@ -85,6 +88,7 @@ public struct TransportBarView: View {
                     scrubPosition = currentTime
                 } else {
                     isScrubbing = false
+                    willSeek?(scrubPosition)
                     player.seek(to: CMTime(seconds: scrubPosition, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
                     currentTime = scrubPosition
                 }
@@ -176,6 +180,7 @@ public struct TransportBarView: View {
         } else {
             // From the trim's start when outside it, as at its end.
             if let r = playRange, currentTime < r.lowerBound || currentTime >= min(r.upperBound, duration) - 0.1 {
+                willSeek?(r.lowerBound)
                 player.seek(to: CMTime(seconds: r.lowerBound, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
                 currentTime = r.lowerBound
             }
@@ -190,6 +195,7 @@ public struct TransportBarView: View {
         scrubPosition = seconds
         guard !isSeeking else { return }
         isSeeking = true
+        willSeek?(seconds)
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) { _ in
             DispatchQueue.main.async {
                 isSeeking = false
@@ -200,6 +206,7 @@ public struct TransportBarView: View {
 
     private func seekBy(_ delta: Double) {
         let target = max(0, min(duration, currentTime + delta))
+        willSeek?(target)
         player.seek(to: CMTime(seconds: target, preferredTimescale: 1000))
         currentTime = target
     }

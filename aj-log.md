@@ -1125,3 +1125,10 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Why:** the user asked to be able to zoom in and out by hand, with that disabling the keyframes.
 - **What:** while a video with crop keyframes is zoomed in, all of its picture shows (still turned) and the zoom and pan are the user's; back at fit, the keyframes lead again. A crop without keyframes stays. Mac: `DetailView.videoEdit`; Android: `cropNow` in `VideoPage`.
 - **Checked:** `make build`, `make android-test`. Not tried on a device.
+
+## 2026-12-17 — Mac: the transport bar works while cropping a video
+- **Why:** the user reported that the transport controls (play, 10 seconds forward and back) don't work while editing keyframes.
+- **Cause:** the crop frame was drawn over the whole player, transport bar included, and took every click.
+- **What:** the crop frame is now handed to `VideoPlayerView` and drawn over the picture but under the transport bar (`overlay`), so the bar's buttons and scrubber take clicks; a drag that starts on the bar no longer draws a crop.
+- **Also:** the transport bar tells the keyframe clock where each of its seeks is going (`willSeek`, `VideoClock.expectSeek`), so a keyframe added right after a skip or scrub goes to the new time, as for the keyframe panel's own seeks.
+- **Checked:** `make build`. Not clicked through in the running app.

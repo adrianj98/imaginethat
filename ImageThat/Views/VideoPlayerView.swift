@@ -14,6 +14,9 @@ public struct VideoPlayerView: View {
     public var edit: EditRecipe?
     /// The video's upright size, needed to place a rotation or crop.
     public var videoSize: CGSize = .zero
+    /// Drawn over the picture but under the transport bar (the crop frame),
+    /// so the bar's buttons and scrubber still take clicks.
+    public var overlay: AnyView? = nil
     @State private var player: AVPlayer?
     /// `player`'s periodic time observer, removed when the player goes.
     @State private var timeObserver: Any?
@@ -34,8 +37,10 @@ public struct VideoPlayerView: View {
     @State private var prefetchedNext = false
 
     public init(item: MediaItem, zoomScale: CGFloat = 1, zoomOffset: CGSize = .zero,
-                frameGrabber: VideoFrameGrabber? = nil, edit: EditRecipe? = nil, videoSize: CGSize = .zero) {
+                frameGrabber: VideoFrameGrabber? = nil, edit: EditRecipe? = nil, videoSize: CGSize = .zero,
+                overlay: AnyView? = nil) {
         self.item = item
+        self.overlay = overlay
         self.edit = edit
         self.videoSize = videoSize
         self.zoomScale = zoomScale
@@ -68,6 +73,8 @@ public struct VideoPlayerView: View {
                     )
                     .allowsHitTesting(false)
 
+                    if let overlay { overlay }
+
                     if isBuffering {
                         BufferingBadge()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -79,7 +86,8 @@ public struct VideoPlayerView: View {
                     TransportBarView(player: player, currentTime: $currentTime, duration: $duration,
                                      playRange: playRange,
                                      cached: cachedRanges, buffered: bufferedRanges,
-                                     isBuffering: isBuffering, bufferedAhead: bufferedAhead)
+                                     isBuffering: isBuffering, bufferedAhead: bufferedAhead,
+                                     willSeek: { frameGrabber?.clock.expectSeek(to: $0) })
                         .opacity(showControls ? 1 : 0)
                         .animation(.easeOut(duration: 0.25), value: showControls)
                 }

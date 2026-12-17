@@ -279,22 +279,13 @@ public struct DetailView: View {
                     // The video zooms inside its own view, so the transport
                     // bar stays put and stays its normal size.
                     VideoPlayerView(item: item, zoomScale: liveScale, zoomOffset: liveOffset,
-                                    frameGrabber: frameGrabber, edit: videoEdit, videoSize: frameGrabber.displaySize)
+                                    frameGrabber: frameGrabber, edit: videoEdit, videoSize: frameGrabber.displaySize,
+                                    overlay: videoCropOverlay)
                 } else {
                     imageView
                 }
 
-                if isCropping, isVideo, frameGrabber.displaySize != .zero {
-                    let size = frameGrabber.displaySize
-                    let turned = (liveVideoEdit?.rotation ?? 0) % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
-                    // Keyframes all keep the first one's shape.
-                    let locked = pipeline.cropKeys?.first.map { $0.crop.width * turned.width / max($0.crop.height * turned.height, 1) }
-                    CropOverlayView(pipeline: pipeline, imageSize: turned, aspect: locked ?? cropAspect.ratio(for: turned)) { rect in
-                        guard pipeline.cropKeys != nil else { return }
-                        frameGrabber.clock.pause()
-                        pipeline.setCropKey(at: frameGrabber.clock.now, rect)
-                    }
-                } else if isCropping, let shown = editedImage ?? currentImage {
+                if !isVideo, isCropping, let shown = editedImage ?? currentImage {
                     CropOverlayView(pipeline: pipeline, imageSize: shown.size,
                                     aspect: cropAspect.ratio(for: shown.size))
                 }
@@ -754,6 +745,21 @@ public struct DetailView: View {
     private var editReady: Bool { isVideo ? videoReady : originalCG != nil }
 
     private var isVideo: Bool { appState.selectedItem?.mediaType == .video }
+
+    /// The crop frame for a video. It goes inside the player, under the
+    /// transport bar: on top of the whole player it took the bar's clicks.
+    private var videoCropOverlay: AnyView? {
+        guard isCropping, isVideo, frameGrabber.displaySize != .zero else { return nil }
+        let size = frameGrabber.displaySize
+        let turned = (liveVideoEdit?.rotation ?? 0) % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
+        // Keyframes all keep the first one's shape.
+        let locked = pipeline.cropKeys?.first.map { $0.crop.width * turned.width / max($0.crop.height * turned.height, 1) }
+        return AnyView(CropOverlayView(pipeline: pipeline, imageSize: turned, aspect: locked ?? cropAspect.ratio(for: turned)) { rect in
+            guard pipeline.cropKeys != nil else { return }
+            frameGrabber.clock.pause()
+            pipeline.setCropKey(at: frameGrabber.clock.now, rect)
+        })
+    }
 
     /// Rotation and crop for the video on screen: while editing, as they are
     /// being made (all of the picture while cropping), else as saved.

@@ -11,7 +11,22 @@ public final class VideoClock: ObservableObject {
     /// Where a seek that hasn't landed yet is going. Until it lands the
     /// player still reports the old time, and a keyframe made then would go
     /// to (or over) the wrong moment.
-    private var seekTarget: Double?
+    private var seekTarget: Double? {
+        didSet { seekStarted = Date() }
+    }
+    private var seekStarted = Date()
+    /// The seek still on its way, unless it never landed.
+    private var pendingSeek: Double? {
+        guard let seekTarget, Date().timeIntervalSince(seekStarted) < 5 else { return nil }
+        return seekTarget
+    }
+
+    /// A seek made elsewhere (the transport bar) is on its way to `seconds`.
+    public func expectSeek(to seconds: Double) {
+        guard player != nil else { return }
+        seekTarget = seconds
+        time = seconds
+    }
 
     public func seek(to seconds: Double) {
         let t = min(max(seconds, 0), max(duration, 0))
@@ -27,7 +42,11 @@ public final class VideoClock: ObservableObject {
 
     /// The player's own report of its time; ignored while a seek is on its way.
     func tick(_ seconds: Double) {
-        guard seekTarget == nil else { return }
+        if let target = pendingSeek {
+            // Landed, when the player reports a time by the target.
+            guard abs(seconds - target) < 0.1 else { return }
+        }
+        seekTarget = nil
         if seconds != time { time = seconds }
     }
 
@@ -46,7 +65,7 @@ public final class VideoClock: ObservableObject {
     }
 
     /// Where the player really is, between ticks.
-    public var now: Double { seekTarget ?? player?.currentTime().seconds.nonNaN ?? time }
+    public var now: Double { pendingSeek ?? player?.currentTime().seconds.nonNaN ?? time }
 }
 
 extension Double {
