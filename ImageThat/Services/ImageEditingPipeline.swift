@@ -87,6 +87,11 @@ public final class ImageEditingPipeline: NSObject, ObservableObject {
         recipe = EditRecipe()
     }
 
+    /// `recipe` is saved now; the settings stay as they are.
+    func markSaved(_ recipe: EditRecipe) {
+        savedRecipe = recipe
+    }
+
     /// Forgets the saved edits too, for the next photo.
     func clear() {
         savedRecipe = EditRecipe()

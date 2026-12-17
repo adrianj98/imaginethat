@@ -1109,3 +1109,19 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Play:** a Play/Pause button under the keyframe timeline (`VideoClock.togglePlay`), since the crop box covers the video. The crop box follows the keyframes as it plays.
 - **Crop box:** a drag from an edge or corner resizes it (holding the shape where it is fixed, as with keyframes), a drag from inside moves it, and a drag from outside, or inside a box that takes in the whole picture, draws a new one (`CropOverlayView`). Photos get this too.
 - **Checked:** `make build`. Not tried in the running app.
+
+## 2026-12-17 — Mac: video edits save themselves; keyframes no longer overwritten or lost
+- **Why:** the user reported that keyframes get messed up after a while, are sometimes lost, and that adding one makes others (those after it) disappear; and asked that keyframe edits just save as they are made, with no Save or Cancel.
+- **Autosave:** a video's rotation, crop, keyframes and trim are saved beside it 0.4 s after the last change (`DetailView.autosaveVideoEdits`), one save at a time, and a save still waiting goes ahead when another file is chosen or the viewer closes. The header shows Done for a video instead of Cancel and Save. Photos keep Cancel, Save Copy, Replace and Save.
+- **Overwritten keyframes:** after a jump to another keyframe or a click on the timeline, the player reports its old time until the seek lands (slow in a vault). An add or a crop drag in that gap went to the old time, changing the keyframe there instead of making one at the playhead. `VideoClock` now answers with where the seek is going, and ignores the player's stale time reports until it lands. This is the likely cause of what the user saw; it was found by reading, not reproduced.
+- **Lost keyframes:** leaving the viewer or picking another file without Save dropped the edits; autosave covers that. Edits that can't be read now leave editing off, instead of opening as "no edits" that a save would write over the real ones.
+- **Checked:** `make build`. Not tried in the running app.
+
+## 2026-12-17 — Mac: keyframe timeline as a ruler
+- **Why:** the user asked for clear tick marks on the keyframe timeline.
+- **What:** tick marks with times under the track (a labelled one at each round step, four small between), keyframes as yellow diamonds on a line down to the track, the playhead as a taller white line, the part that plays lit in white instead of yellow. Click or drag on the timeline moves the playhead.
+
+## 2026-12-17 — Zooming by hand turns a keyframed crop off (Mac and Android)
+- **Why:** the user asked to be able to zoom in and out by hand, with that disabling the keyframes.
+- **What:** while a video with crop keyframes is zoomed in, all of its picture shows (still turned) and the zoom and pan are the user's; back at fit, the keyframes lead again. A crop without keyframes stays. Mac: `DetailView.videoEdit`; Android: `cropNow` in `VideoPage`.
+- **Checked:** `make build`, `make android-test`. Not tried on a device.

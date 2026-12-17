@@ -47,6 +47,10 @@ public struct DetailView: View {
     @State private var editMode: EditMode = .adjust
     @State private var cropAspect: CropAspect = .free
     @State private var isSaving = false
+    /// A video's edits save themselves: the save waiting or under way, and
+    /// a count that tells a waiting one it has been overtaken.
+    /// An object, so a save still waiting when the viewer closes goes ahead.
+    @State private var autosave = Autosave()
     /// The video's edits as they are being made, drawn as it plays.
     @State private var liveVideoEdit: EditRecipe?
     /// The video's saved edits have been looked for.
@@ -243,6 +247,7 @@ public struct DetailView: View {
                 showsOriginal = false
                 liveVideoEdit = pipeline.recipe
                 updateEditedImage()
+                autosaveVideoEdits()
             }
         }
         .onChange(of: editMode) { _, _ in updateEditedImage() }
@@ -660,7 +665,7 @@ public struct DetailView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
                 scoreLabel
-                if pipeline.hasUnsavedChanges {
+                if pipeline.hasUnsavedChanges, !isVideo {
                     Text("Edited").font(.system(size: 12)).foregroundStyle(Glass.edited).padding(.leading, 6)
                 }
             }
@@ -689,9 +694,18 @@ public struct DetailView: View {
             Spacer(minLength: 0)
 
             HStack(spacing: 2) {
-                Button("Cancel") { resetEditingState() }
-                    .buttonStyle(PillButtonStyle(kind: .quiet, dark: true))
+                if isVideo {
+                    // A video's edits are saved as they are made; this only leaves.
+                    Button("Done") {
+                        if editReady, pipeline.hasUnsavedChanges { save { await saveRecipe() } } else { resetEditingState() }
+                    }
+                    .buttonStyle(PillButtonStyle(kind: .prominent, dark: true))
                     .keyboardShortcut(.cancelAction)
+                } else {
+                    Button("Cancel") { resetEditingState() }
+                        .buttonStyle(PillButtonStyle(kind: .quiet, dark: true))
+                        .keyboardShortcut(.cancelAction)
+                }
                 if !isVideo {
                     Button("Save Copy") { save { await saveImageCopy() } }
                         .buttonStyle(PillButtonStyle(kind: appState.isSourceWritable ? .quiet : .prominent, dark: true))
@@ -702,7 +716,7 @@ public struct DetailView: View {
                         .buttonStyle(PillButtonStyle(kind: recipeStore == nil ? .prominent : .quiet, dark: true))
                         .help("Write the edits into the original file; they can't be undone afterwards")
                 }
-                if recipeStore != nil {
+                if recipeStore != nil, !isVideo {
                     Button("Save") { save { await saveRecipe() } }
                         .buttonStyle(PillButtonStyle(kind: .prominent, dark: true))
                         .disabled(!pipeline.hasUnsavedChanges)
@@ -744,7 +758,16 @@ public struct DetailView: View {
     /// Rotation and crop for the video on screen: while editing, as they are
     /// being made (all of the picture while cropping), else as saved.
     private var videoEdit: EditRecipe? {
-        guard isEditing else { return savedRecipe?.geometry }
+        guard isEditing else {
+            guard var saved = savedRecipe?.geometry else { return nil }
+            // Zooming in by hand takes over from a keyframed crop: all of the
+            // picture, to look around in. Back at Fit, the keyframes lead again.
+            if saved.cropKeys != nil, liveScale > 1.001 {
+                saved.cropKeys = nil
+                saved.crop = nil
+            }
+            return saved
+        }
         // The whole picture and timeline, to crop and trim; only turned.
         var r = EditRecipe()
         r.rotation = liveVideoEdit?.rotation ?? 0
@@ -888,7 +911,14 @@ public struct DetailView: View {
     private func loadVideoEdits(_ item: MediaItem) {
         guard let store = appState.mediaSource as? EditRecipeStore else { return }
         Task {
-            let recipe = try? await store.loadEditRecipe(for: item)
+            let recipe: EditRecipe?
+            do {
+                recipe = try await store.loadEditRecipe(for: item)
+            } catch {
+                // Edits that can't be read are not "no edits": editing stays off,
+                // so nothing saves over the keyframes that are there.
+                return
+            }
             guard appState.selectedItem?.id == item.id else { return }
             savedRecipe = recipe.flatMap { $0.geometry.isIdentity ? nil : $0.geometry }
             videoReady = true
@@ -1030,9 +1060,41 @@ public struct DetailView: View {
         editedImage = nil
     }
 
+    /// Saves a video's edits beside it shortly after the last change, with no
+    /// Save button. One save at a time, and only the newest settings.
+    private func autosaveVideoEdits() {
+        guard isVideo, isEditing, editReady, !isSaving, pipeline.hasUnsavedChanges,
+              let item = appState.selectedItem, let store = recipeStore else { return }
+        let autosave = autosave
+        autosave.count += 1
+        let count = autosave.count
+        let recipe = pipeline.recipe
+        let earlier = autosave.task
+        // Going to another file or closing the viewer doesn't stop it.
+        autosave.task = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard count == autosave.count else { return }
+            await earlier?.value
+            guard count == autosave.count else { return }
+            do {
+                try await store.saveEditRecipe(recipe, for: item)
+                appState.invalidateThumbnail(for: item)
+                guard isEditing, appState.selectedItem?.id == item.id else { return }
+                savedRecipe = recipe.geometry.isIdentity ? nil : recipe.geometry
+                pipeline.markSaved(recipe)
+            } catch {
+                appState.errorMessage = "Failed to save edits: \(error.localizedDescription)"
+            }
+        }
+    }
+
     private func save(_ work: @escaping () async -> Void) {
         isSaving = true
+        // A video's own save steps aside: one waiting is dropped, one under way finishes first.
+        autosave.count += 1
+        let earlier = autosave.task
         Task {
+            await earlier?.value
             await work()
             isSaving = false
             // Being disabled took the keyboard away; the arrows need it.
@@ -1183,4 +1245,12 @@ struct WindowReader: NSViewRepresentable {
             }
         }
     }
+}
+
+/// A video's edits saving themselves: the save waiting or under way, and a
+/// count that tells a waiting one it has been overtaken.
+@MainActor
+private final class Autosave {
+    var task: Task<Void, Never>?
+    var count = 0
 }

@@ -81,8 +81,8 @@ struct EditPanelView: View {
         let copyName = ext.isEmpty ? "\(base)-edited" : "\(base)-edited.\(ext)"
         let copy = Text("Save Copy").bold().foregroundColor(.white) + Text(" adds \(copyName) beside it.")
         if isVideo {
-            return Text("Save").bold().foregroundColor(.white)
-                + Text(" keeps the rotation, crop, keyframes and trim beside the video. It plays that way here; the file itself isn't changed.")
+            return Text("Saved as you go.").bold().foregroundColor(.white)
+                + Text(" The rotation, crop, keyframes and trim are kept beside the video. It plays that way here; the file itself isn't changed.")
         }
         guard isSourceWritable else { return copy }
         let replace = Text("Replace").bold().foregroundColor(.white) + Text(" writes the edits into the original. ")

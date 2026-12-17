@@ -1066,10 +1066,18 @@ private fun VideoPage(
     val vs = videoSize
     val pv = playerView
     val shape = edit
-    /** The crop at the playhead: eased from the keyframe before it, also right after a seek or while scrubbing. */
-    fun cropNow(): CropBox? = edit?.cropAt(player.currentPosition / 1000.0)
+    /**
+     * The crop at the playhead: eased from the keyframe before it, also right after a seek or
+     * while scrubbing. Zooming in by hand takes over from a keyframed crop: all of the picture,
+     * to look around in, until it is back at fit.
+     */
+    fun cropNow(): CropBox? = edit?.let { if (zoom.isZoomed && !it.cropKeys.isNullOrEmpty()) null else it.cropAt(player.currentPosition / 1000.0) }
     /** The part of the video shown now, in pixels of the turned video. */
     fun keptNow(): IntRect? = videoSize?.let { keptRect(it, edit?.rotation ?: 0, cropNow()) }
+    /** What a zoom works on: all of a video with a keyframed crop, since zooming turns that off. */
+    fun zoomedSize(): IntSize? = videoSize?.let {
+        keptRect(it, edit?.rotation ?: 0, if (edit?.cropKeys.isNullOrEmpty()) cropNow() else null).size
+    }
     if (shape != null && pv != null && tv != null && vs != null) {
         LaunchedEffect(shape, pv, tv, vs) {
             // The video's view takes the whole page, and is placed inside it here.
@@ -1137,7 +1145,7 @@ private fun VideoPage(
                     if (!taken && !onPlayerControls && travel <= viewConfiguration.touchSlop) {
                         val near = (down.position - lastTapAt).getDistance() < viewConfiguration.touchSlop * 4
                         if (upTime - lastTap < DOUBLE_TAP_MS && near) {
-                            zoom = zoom.toggled(down.position - Offset(size.width / 2f, size.height / 2f), size, keptNow()?.size)
+                            zoom = zoom.toggled(down.position - Offset(size.width / 2f, size.height / 2f), size, zoomedSize())
                             lastTap = 0L
                         } else {
                             lastTap = upTime

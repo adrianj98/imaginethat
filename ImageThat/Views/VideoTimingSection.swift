@@ -8,11 +8,27 @@ public final class VideoClock: ObservableObject {
     @Published public internal(set) var duration: Double = 0
     @Published public internal(set) var isPlaying = false
     weak var player: AVPlayer?
+    /// Where a seek that hasn't landed yet is going. Until it lands the
+    /// player still reports the old time, and a keyframe made then would go
+    /// to (or over) the wrong moment.
+    private var seekTarget: Double?
 
     public func seek(to seconds: Double) {
         let t = min(max(seconds, 0), max(duration, 0))
-        player?.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         time = t
+        guard let player else { return }
+        seekTarget = t
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            DispatchQueue.main.async {
+                if self?.seekTarget == t { self?.seekTarget = nil }
+            }
+        }
+    }
+
+    /// The player's own report of its time; ignored while a seek is on its way.
+    func tick(_ seconds: Double) {
+        guard seekTarget == nil else { return }
+        if seconds != time { time = seconds }
     }
 
     public func pause() { player?.pause() }
@@ -30,7 +46,7 @@ public final class VideoClock: ObservableObject {
     }
 
     /// Where the player really is, between ticks.
-    public var now: Double { player?.currentTime().seconds.nonNaN ?? time }
+    public var now: Double { seekTarget ?? player?.currentTime().seconds.nonNaN ?? time }
 }
 
 extension Double {
@@ -85,7 +101,7 @@ struct VideoTimingSection: View {
                     Button { addKey() } label: { Image(systemName: "plus").frame(maxWidth: .infinity) }
                         .disabled(keyHere)
                         .help("Keyframe the crop at the playhead")
-                    Button { pipeline.removeCropKey(near: clock.time) } label: { Image(systemName: "minus").frame(maxWidth: .infinity) }
+                    Button { pipeline.removeCropKey(near: clock.now) } label: { Image(systemName: "minus").frame(maxWidth: .infinity) }
                         .disabled(!keyHere)
                         .help("Remove the keyframe at the playhead")
                     Button { jump(1) } label: { Image(systemName: "chevron.right").frame(maxWidth: .infinity) }
@@ -115,39 +131,90 @@ struct VideoTimingSection: View {
         .onChange(of: pipeline.cropKeys) { _, _ in follow(clock.time) }
     }
 
-    /// The whole video: the trimmed-off parts dimmed, keyframes as diamonds
-    /// (click to go there), the playhead as a line. Click elsewhere to seek.
+    /// The whole video as a ruler: a track with the part that plays lit, tick
+    /// marks with times under it, each keyframe as a yellow diamond on a line
+    /// (click to go there), and the playhead as a white line. Click or drag
+    /// anywhere else to move the playhead.
     private var timeline: some View {
         GeometryReader { geo in
             let w = geo.size.width
             let d = max(clock.duration, 0.001)
             let x = { (t: Double) -> CGFloat in CGFloat(min(max(t / d, 0), 1)) * w }
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.12)).frame(height: 6)
-                Rectangle().fill(Color.yellow.opacity(0.55))
+            ZStack(alignment: .topLeading) {
+                Capsule().fill(Color.white.opacity(0.12)).frame(height: 6).offset(y: 18)
+                Rectangle().fill(Color.white.opacity(0.32))
                     .frame(width: max(1, x(pipeline.trimEnd ?? d) - x(pipeline.trimStart ?? 0)), height: 6)
-                    .offset(x: x(pipeline.trimStart ?? 0))
-                Rectangle().fill(Color.white).frame(width: 2, height: 22).offset(x: x(clock.time) - 1)
+                    .offset(x: x(pipeline.trimStart ?? 0), y: 18)
+                ruler(duration: d, width: w).offset(y: 26)
                 ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
+                    let here = abs(key.time - clock.time) < 0.05
                     Button { clock.pause(); clock.seek(to: key.time) } label: {
-                        Image(systemName: "diamond.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(abs(key.time - clock.time) < 0.05 ? Color.yellow : Color.white)
-                            .frame(width: 16, height: 22)
-                            .contentShape(Rectangle())
+                        VStack(spacing: 0) {
+                            Image(systemName: "diamond.fill")
+                                .font(.system(size: here ? 13 : 11))
+                                .frame(height: 14)
+                            Rectangle().frame(width: 2, height: 12)
+                        }
+                        .foregroundStyle(Color.yellow)
+                        .shadow(color: .black.opacity(0.6), radius: 1)
+                        .frame(width: 16, height: 26)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .offset(x: x(key.time) - 8)
                     .help("Keyframe at \(Self.format(key.time))")
                 }
+                Rectangle().fill(Color.white).frame(width: 2, height: 34)
+                    .shadow(color: .black.opacity(0.6), radius: 1)
+                    .offset(x: x(clock.time) - 1)
+                    .allowsHitTesting(false)
             }
-            .frame(height: 22)
+            .frame(width: w, height: 46, alignment: .topLeading)
             .contentShape(Rectangle())
-            .onTapGesture { p in clock.seek(to: Double(p.x / max(w, 1)) * d) }
+            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                clock.seek(to: Double(value.location.x / max(w, 1)) * d)
+            })
         }
-        .frame(height: 22)
+        .frame(height: 46)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Video timeline with \(keys.count) keyframes")
+    }
+
+    /// Tick marks under the track: a labelled one at each step, four small ones between.
+    private func ruler(duration d: Double, width w: CGFloat) -> some View {
+        let step = Self.tickStep(for: d)
+        return Canvas { context, size in
+            let minor = step / 5
+            var i = 0
+            while Double(i) * minor <= d + 0.0001 {
+                let t = Double(i) * minor
+                let major = i % 5 == 0
+                let px = CGFloat(t / d) * size.width
+                context.fill(Path(CGRect(x: min(px, size.width - 1), y: 0, width: 1, height: major ? 7 : 4)),
+                             with: .color(.white.opacity(major ? 0.75 : 0.35)))
+                if major {
+                    let label = context.resolve(Text(Self.tickLabel(t, step: step))
+                        .font(.system(size: 9).monospacedDigit()).foregroundColor(.white.opacity(0.6)))
+                    let half = label.measure(in: size).width / 2
+                    context.draw(label, at: CGPoint(x: min(max(px, half), size.width - half), y: 14), anchor: .center)
+                }
+                i += 1
+            }
+        }
+        .frame(width: w, height: 20)
+        .allowsHitTesting(false)
+    }
+
+    /// The smallest round step that puts at most six labels on the ruler.
+    static func tickStep(for duration: Double) -> Double {
+        let steps: [Double] = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600]
+        return steps.first { duration / $0 <= 6 } ?? 7200
+    }
+
+    static func tickLabel(_ seconds: Double, step: Double) -> String {
+        let whole = Int(seconds.rounded(.down))
+        if step < 1 { return String(format: "%d:%04.1f", whole / 60, seconds.truncatingRemainder(dividingBy: 60)) }
+        return String(format: "%d:%02d", whole / 60, whole % 60)
     }
 
     private func follow(_ t: Double) {
