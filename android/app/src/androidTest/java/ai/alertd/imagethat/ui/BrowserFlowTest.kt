@@ -21,6 +21,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.doubleClick
@@ -154,7 +155,10 @@ class BrowserFlowTest {
         waitForTag("item-pic.png")
         rule.onNodeWithTag("item-pic.png").performClick()
         waitForTag("viewer-image")
-        val zoomed = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Zoomed 250%")
+        // How far depends on the picture's shape and the screen's: it grows to fill the page.
+        val zoomed = SemanticsMatcher("is zoomed") {
+            it.config.getOrNull(SemanticsProperties.StateDescription)?.startsWith("Zoomed") == true
+        }
         val fit = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Fit")
         rule.onNodeWithTag("viewer-image").assert(fit)
         rule.onNodeWithTag("viewer-image").performTouchInput { doubleClick() }

@@ -36,6 +36,28 @@ class ViewerHelpersTest {
         assertEquals(Zoom(), z.toggled(Offset.Zero, page))
     }
 
+    @Test fun doubleTapFillsThePageHeightWithAWidePicture() {
+        // 800 x 600 page, 1600 x 600 picture: shown 800 x 300, so 2x brings top and bottom to the edges.
+        val z = Zoom().toggled(Offset(100f, -60f), page, IntSize(1600, 600))
+        assertEquals(Zoom(2f, Offset(-100f, 0f)), z)
+        // Sideways it follows the tap, but never past the picture's edge.
+        assertEquals(Zoom(2f, Offset(-400f, 0f)), Zoom().toggled(Offset(400f, 300f), page, IntSize(1600, 600)))
+        assertEquals(Zoom(), z.toggled(Offset.Zero, page, IntSize(1600, 600)))
+    }
+
+    @Test fun doubleTapFillsTheWidthWhenTheHeightIsAlreadyFilled() {
+        // 400 x 600 picture: shown 400 x 600, so 2x fills the width.
+        assertEquals(Zoom(2f, Offset(0f, 60f)), Zoom().toggled(Offset(100f, -60f), page, IntSize(400, 600)))
+    }
+
+    @Test fun doubleTapZoomsOnThePointWhenThePictureFillsThePage() {
+        assertEquals(Zoom(2.5f, Offset(-150f, 90f)), Zoom().toggled(Offset(100f, -60f), page, IntSize(1600, 1200)))
+    }
+
+    @Test fun doubleTapNeverZoomsPastTheLimit() {
+        assertEquals(6f, Zoom().toggled(Offset.Zero, page, IntSize(8000, 100)).scale)
+    }
+
     @Test fun sampleSizeKeepsLongEdgeAtOrBelow2048() {
         assertEquals(1, decodeSampleSize(2048, 1000))
         assertEquals(2, decodeSampleSize(2049, 100))

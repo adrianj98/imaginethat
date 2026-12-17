@@ -1082,3 +1082,10 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Format:** new optional keys `cropKeys` (time + crop), `trimStart`, `trimEnd` in `.name.edit.json`; `crop` stays the first keyframe's, so stills and other apps still see a crop. Older recipes open unchanged.
 - **Kept simple:** one rotation for the whole video; ease-in/out only. The file is never changed. Android ignores these.
 - **Checked:** `make build`; no test suites run, at the user's request.
+
+## 2026-12-17 — Android: double-tap fills the page, and the screen stays on in the viewer
+- **Why:** the user asked that a double-tap on a photo or video zooms until its top and bottom reach the top and bottom of the window, and that the phone can't dim or lock while a photo or video is on screen.
+- **Double-tap:** `Zoom.toggled` takes the picture's size and zooms just far enough to fill the page's height, centred top to bottom and moved sideways towards the tap. A picture that already fills the height (a tall one) fills the width instead; one that fills both, or a video whose size isn't known yet, zooms 2.5x on the tap as before. Capped at the 6x limit. A second double-tap still goes back to fit. Edit mode's double-tap is unchanged.
+- **Screen:** `ViewerScreen` sets `keepScreenOn` while the current page is a photo or video (also while editing one), and clears it when the viewer closes or shows a file it can't preview.
+- **Kept:** the app's own idle auto-lock still locks the vault over a photo or a paused video; only a playing video holds it off, as before.
+- **Checked:** `make android-test` passes with four new unit tests; the debug app and the emulator tests compile. The emulator tests were not run (no device attached); `doubleTapZoomsAnImageInAndBackOut` now accepts any zoom level instead of 250%.

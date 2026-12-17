@@ -132,8 +132,10 @@ private const val MAX_IMAGE_BYTES = 48L * 1024 * 1024
 /** Decoded images are downsampled until the long edge is at most about this many pixels. */
 private const val MAX_DECODE_EDGE = 2048
 private const val MAX_ZOOM = 6f
-/** Where a double-tap zooms to. */
+/** Where a double-tap zooms to when the picture's shape is not known, or it already fills the page. */
 private const val TOGGLE_ZOOM = 2.5f
+/** A picture this close to filling the page one way is taken as filling it. */
+private const val FILL_SLACK = 1.01f
 private const val DOUBLE_TAP_MS = 300L
 /** Height, from the bottom of a video, left to the player's own control bar while it shows. */
 private val PLAYER_CONTROLS_BAND = 120.dp
@@ -148,9 +150,30 @@ internal data class Zoom(val scale: Float = 1f, val offset: Offset = Offset.Zero
         return if (s == 1f) Zoom() else Zoom(s, clamp(offset + pan, s, size))
     }
 
-    /** Double-tap: zoom in on [tap] (measured from the centre of the page), or back to fit. */
-    fun toggled(tap: Offset, size: IntSize): Zoom =
-        if (isZoomed) Zoom() else Zoom(TOGGLE_ZOOM, clamp(tap - tap * TOGGLE_ZOOM, TOGGLE_ZOOM, size))
+    /**
+     * Double-tap: back to fit when zoomed. Otherwise the picture ([media] is its size) grows until
+     * its top and bottom reach the top and bottom of the page, staying centred that way and moving
+     * sideways towards [tap] (measured from the centre of the page). A picture that already fills
+     * the height grows to fill the width instead. Without [media], or when it fills the page both
+     * ways, zooms in on [tap].
+     */
+    fun toggled(tap: Offset, size: IntSize, media: IntSize? = null): Zoom {
+        if (isZoomed) return Zoom()
+        if (media != null && media.width > 0 && media.height > 0 && size.width > 0 && size.height > 0) {
+            val fit = minOf(size.width.toFloat() / media.width, size.height.toFloat() / media.height)
+            val fillHeight = size.height / (media.height * fit)
+            val fillWidth = size.width / (media.width * fit)
+            if (fillHeight > FILL_SLACK) {
+                val s = fillHeight.coerceAtMost(MAX_ZOOM)
+                return Zoom(s, Offset(clamp(tap - tap * s, s, size).x, 0f))
+            }
+            if (fillWidth > FILL_SLACK) {
+                val s = fillWidth.coerceAtMost(MAX_ZOOM)
+                return Zoom(s, Offset(0f, clamp(tap - tap * s, s, size).y))
+            }
+        }
+        return Zoom(TOGGLE_ZOOM, clamp(tap - tap * TOGGLE_ZOOM, TOGGLE_ZOOM, size))
+    }
 
     /** Spoken by screen readers, and read by the UI tests. */
     val description: String get() = if (isZoomed) "Zoomed ${(scale * 100).toInt()}%" else "Fit"
@@ -303,6 +326,13 @@ fun ViewerScreen(
     var copying by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     val cur = items.getOrNull(pager.currentPage)
+    // A photo or video being looked at is not touched: the screen must not dim or lock over it.
+    // The app's own idle auto-lock still applies.
+    val showsMedia = cur?.media == MediaKind.IMAGE || cur?.media == MediaKind.VIDEO
+    DisposableEffect(showsMedia) {
+        if (showsMedia) view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
     val target = cur?.let { targets[it.path] }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -733,7 +763,7 @@ private fun ZoomableImage(bitmap: Bitmap, description: String, zoom: Zoom, onZoo
                 detectTapGestures(
                     onTap = { onTap() },
                     onDoubleTap = { tap ->
-                        onZoom(zoomNow.toggled(tap - Offset(size.width / 2f, size.height / 2f), size))
+                        onZoom(zoomNow.toggled(tap - Offset(size.width / 2f, size.height / 2f), size, IntSize(bitmap.width, bitmap.height)))
                     },
                 )
             }
@@ -998,7 +1028,7 @@ private fun VideoPage(
                     if (!taken && !onPlayerControls && travel <= viewConfiguration.touchSlop) {
                         val near = (down.position - lastTapAt).getDistance() < viewConfiguration.touchSlop * 4
                         if (upTime - lastTap < DOUBLE_TAP_MS && near) {
-                            zoom = zoom.toggled(down.position - Offset(size.width / 2f, size.height / 2f), size)
+                            zoom = zoom.toggled(down.position - Offset(size.width / 2f, size.height / 2f), size, videoSize)
                             lastTap = 0L
                         } else {
                             lastTap = upTime
