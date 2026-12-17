@@ -36,6 +36,8 @@ struct EditPanelView: View {
     /// The source can keep edits beside the photo (an edit recipe).
     let keepsEdits: Bool
     var isVideo = false
+    /// A video shows as it will play, not all of it with the crop frame.
+    @Binding var videoPreview: Bool
     /// The video's playhead, for trim and keyframes.
     var clock: VideoClock? = nil
     /// Sets the light and colour sliders to suit the photo.
@@ -257,6 +259,17 @@ struct EditPanelView: View {
 
     private var cropSection: some View {
         VStack(alignment: .leading, spacing: 22) {
+            if isVideo {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionHeading(title: "Show")
+                    HStack(spacing: 6) {
+                        chip("Full Video", on: !videoPreview) { videoPreview = false }
+                            .help("All of the picture, with the crop frame to drag")
+                        chip("Preview", on: videoPreview) { videoPreview = true }
+                            .help("The video as it will play: cropped, following its keyframes")
+                    }
+                }
+            }
             VStack(alignment: .leading, spacing: 10) {
                 SectionHeading(title: "Rotate")
                 HStack(spacing: 8) {

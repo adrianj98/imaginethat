@@ -1132,3 +1132,8 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **What:** the crop frame is now handed to `VideoPlayerView` and drawn over the picture but under the transport bar (`overlay`), so the bar's buttons and scrubber take clicks; a drag that starts on the bar no longer draws a crop.
 - **Also:** the transport bar tells the keyframe clock where each of its seeks is going (`willSeek`, `VideoClock.expectSeek`), so a keyframe added right after a skip or scrub goes to the new time, as for the keyframe panel's own seeks.
 - **Checked:** `make build`. Not clicked through in the running app.
+
+## 2026-12-17 — Mac: Full Video / Preview while editing a video
+- **Why:** the user asked for a toggle between seeing the full video and seeing the edited zoom as it will actually look.
+- **What:** a "Show" row at the top of the video crop panel. Full Video (as before, and what editing opens with) shows all of the picture with the crop frame to drag. Preview plays the video cropped and following its keyframes, as it will look, with no crop frame; the whole timeline stays, so trim is not applied in the preview. It goes back to Full Video on the next file or on leaving the edit.
+- **Checked:** `make build`. Not tried in the running app.

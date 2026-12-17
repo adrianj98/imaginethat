@@ -53,6 +53,9 @@ public struct DetailView: View {
     @State private var autosave = Autosave()
     /// The video's edits as they are being made, drawn as it plays.
     @State private var liveVideoEdit: EditRecipe?
+    /// While editing a video: show it as it will play (cropped, following its
+    /// keyframes) instead of all of it with the crop frame.
+    @State private var previewsVideoEdit = false
     /// The video's saved edits have been looked for.
     @State private var videoReady = false
     /// Set while moving to another photo without leaving edit mode.
@@ -150,7 +153,7 @@ public struct DetailView: View {
                     if isEditing {
                         EditPanelView(pipeline: pipeline, mode: editMode, aspect: $cropAspect,
                                       fileName: item.name, isSourceWritable: appState.isSourceWritable,
-                                      keepsEdits: recipeStore != nil, isVideo: isVideo,
+                                      keepsEdits: recipeStore != nil, isVideo: isVideo, videoPreview: $previewsVideoEdit,
                                       clock: isVideo ? frameGrabber.clock : nil,
                                       onAuto: isVideo ? nil : runAuto, isAutoRunning: isAutoRunning, autoNote: autoNote)
                             // Until the next photo and its own edits are here.
@@ -224,6 +227,7 @@ public struct DetailView: View {
             endSelecting()
             let removed = isEditing && old != nil && old == appState.removedURL
             if keepsEditing || removed {
+                previewsVideoEdit = false
                 editPreview.stop()
                 editedImage = nil
                 autoNote = nil
@@ -749,7 +753,7 @@ public struct DetailView: View {
     /// The crop frame for a video. It goes inside the player, under the
     /// transport bar: on top of the whole player it took the bar's clicks.
     private var videoCropOverlay: AnyView? {
-        guard isCropping, isVideo, frameGrabber.displaySize != .zero else { return nil }
+        guard isCropping, isVideo, !previewsVideoEdit, frameGrabber.displaySize != .zero else { return nil }
         let size = frameGrabber.displaySize
         let turned = (liveVideoEdit?.rotation ?? 0) % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
         // Keyframes all keep the first one's shape.
@@ -774,6 +778,12 @@ public struct DetailView: View {
             }
             return saved
         }
+        if previewsVideoEdit, var shown = liveVideoEdit?.geometry {
+            // As it will play, but with the whole timeline to move about in.
+            shown.trimStart = nil
+            shown.trimEnd = nil
+            return shown
+        }
         // The whole picture and timeline, to crop and trim; only turned.
         var r = EditRecipe()
         r.rotation = liveVideoEdit?.rotation ?? 0
@@ -789,6 +799,7 @@ public struct DetailView: View {
 
     private var editHint: String {
         if isVideo {
+            if previewsVideoEdit { return "Preview · how the video will play. Switch to Full Video to change the crop" }
             return isCropping ? "Drag across the video to crop · it plays this way; the file isn't changed" : ""
         }
         let size = (editedImage ?? currentImage).map { "\(Int($0.size.width)) × \(Int($0.size.height))" } ?? ""
@@ -1059,6 +1070,7 @@ public struct DetailView: View {
     private func resetEditingState() {
         autoNote = nil
         isEditing = false
+        previewsVideoEdit = false
         editMode = .adjust
         cropAspect = .free
         pipeline.clear()
