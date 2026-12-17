@@ -85,14 +85,26 @@ struct PillButtonStyle: ButtonStyle {
     var height: CGFloat = 32
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: kind == .prominent ? .semibold : .regular))
-            .padding(.horizontal, 14)
-            .frame(height: height)
-            .foregroundStyle(kind == .prominent ? Color.white : (dark ? Color.white : Color.primary))
-            .background(Capsule().fill(fill))
-            .opacity(configuration.isPressed ? 0.75 : 1)
-            .contentShape(Capsule())
+        Pill(style: self, configuration: configuration)
+    }
+
+    /// A view of its own, to know whether the button is disabled.
+    private struct Pill: View {
+        let style: PillButtonStyle
+        let configuration: Configuration
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 13, weight: style.kind == .prominent ? .semibold : .regular))
+                .padding(.horizontal, 14)
+                .frame(height: style.height)
+                .foregroundStyle(style.kind == .prominent ? Color.white : (style.dark ? Color.white : Color.primary))
+                .background(Capsule().fill(style.fill))
+                // A disabled button has to look it, or it reads as broken.
+                .opacity(!isEnabled ? 0.35 : configuration.isPressed ? 0.75 : 1)
+                .contentShape(Capsule())
+        }
     }
 
     private var fill: Color {

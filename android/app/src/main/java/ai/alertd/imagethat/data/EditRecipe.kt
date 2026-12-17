@@ -33,10 +33,37 @@ data class EditRecipe(
     val rotation: Int = 0,
     /** [[x, y], [width, height]], fractions of the rotated photo from its top left. */
     val crop: List<List<Float>>? = null,
+    /** A video's crop over time, in time order; null = [crop] throughout. The crop pans and zooms between them. */
+    val cropKeys: List<CropKey>? = null,
+    /** Seconds where a video starts and stops playing. Kept for the apps that trim; not applied here. */
+    val trimStart: Double? = null,
+    val trimEnd: Double? = null,
 ) {
     /** True when the recipe leaves the photo as it is. */
     val isIdentity: Boolean
         get() = copy(version = 1, lookAmount = if (look == null) 1f else lookAmount) == EditRecipe()
+
+    /** True when a video is turned or cropped as it plays. */
+    val turnsOrCrops: Boolean get() = rotation.mod(360) != 0 || crop != null || !cropKeys.isNullOrEmpty()
+
+    /**
+     * The crop [seconds] into a video: eased from the last keyframe at or before that moment
+     * towards the next one, wherever the playhead came from. The same curve as the Mac app's.
+     */
+    fun cropAt(seconds: Double): CropBox? {
+        val keys = cropKeys
+        if (keys.isNullOrEmpty()) return crop?.let(CropBox::of)
+        if (seconds <= keys.first().time) return CropBox.of(keys.first().crop)
+        if (seconds >= keys.last().time) return CropBox.of(keys.last().crop)
+        val i = keys.indexOfLast { it.time <= seconds }
+        val from = CropBox.of(keys[i].crop)
+        val to = CropBox.of(keys[i + 1].crop)
+        if (from == null || to == null) return from ?: to
+        val u = ((seconds - keys[i].time) / maxOf(keys[i + 1].time - keys[i].time, 0.001)).toFloat()
+        val e = u * u * (3f - 2f * u)
+        fun mix(a: Float, b: Float) = a + (b - a) * e
+        return CropBox(mix(from.x, to.x), mix(from.y, to.y), mix(from.width, to.width), mix(from.height, to.height))
+    }
 
     fun encoded(): String = JSON.encodeToString(serializer(), this)
 
@@ -59,12 +86,31 @@ data class EditRecipe(
         /** Null for a file that is not a recipe. */
         fun decode(text: String): EditRecipe? = try {
             JSON.decodeFromString(serializer(), text).let { r ->
-                val ok = r.crop == null || (r.crop.size == 2 && r.crop.all { it.size == 2 })
-                if (ok && r.rotation % 90 == 0) r else null
+                fun shaped(c: List<List<Float>>) = c.size == 2 && c.all { it.size == 2 }
+                val ok = (r.crop == null || shaped(r.crop)) && r.cropKeys.orEmpty().all { shaped(it.crop) }
+                if (ok && r.rotation % 90 == 0) r.copy(cropKeys = r.cropKeys?.sortedBy { it.time }?.takeIf { it.isNotEmpty() }) else null
             }
         } catch (e: SerializationException) {
             null
         }
+    }
+}
+
+/** A video's crop at one moment. */
+@Serializable
+data class CropKey(
+    /** Seconds into the video. */
+    val time: Double,
+    /** As [EditRecipe.crop]. */
+    val crop: List<List<Float>>,
+)
+
+/** A crop as fractions of the rotated picture, from its top left. */
+data class CropBox(val x: Float, val y: Float, val width: Float, val height: Float) {
+    companion object {
+        /** Null for a crop that keeps nothing. */
+        fun of(crop: List<List<Float>>): CropBox? =
+            CropBox(crop[0][0], crop[0][1], crop[1][0], crop[1][1]).takeIf { it.width > 0f && it.height > 0f }
     }
 }
 

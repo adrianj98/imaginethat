@@ -82,10 +82,13 @@ public final class VideoFrameGrabber: ObservableObject {
         clock.player = player
         clock.time = 0
         clock.duration = 0
+        clock.isPlaying = false
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self, weak player] time in
             guard let self, let player else { return }
             if let t = time.seconds.nonNaN, t != self.clock.time { self.clock.time = t }
             if let d = player.currentItem?.duration.seconds.nonNaN, d != self.clock.duration { self.clock.duration = d }
+            let playing = player.rate != 0
+            if playing != self.clock.isPlaying { self.clock.isPlaying = playing }
         }
         guard let item = player.currentItem else { return }
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [

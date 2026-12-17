@@ -1,5 +1,6 @@
 package ai.alertd.imagethat.ui
 
+import ai.alertd.imagethat.data.CropBox
 import ai.alertd.imagethat.data.Item
 import ai.alertd.imagethat.data.MediaKind
 import androidx.compose.ui.geometry.Offset
@@ -56,6 +57,24 @@ class ViewerHelpersTest {
 
     @Test fun doubleTapNeverZoomsPastTheLimit() {
         assertEquals(6f, Zoom().toggled(Offset.Zero, page, IntSize(8000, 100)).scale)
+    }
+
+    @Test fun aCroppedVideoIsFittedToThePageAndCutToTheKeptPart() {
+        // The right half of a 1600 x 1200 video: 800 x 1200 kept, shown 400 x 600 in the middle.
+        val p = placeVideo(page, IntSize(1600, 1200), 0, CropBox(0.5f, 0f, 0.5f, 1f))
+        assertEquals(VideoPlacement(IntRect(200, 0, 600, 600), 1f, 1f, 0f, -200f, 0f), p)
+        assertEquals(IntRect(800, 0, 1600, 1200), keptRect(IntSize(1600, 1200), 0, CropBox(0.5f, 0f, 0.5f, 1f)))
+    }
+
+    @Test fun aTurnedVideoFillsThePageTheOtherWayRound() {
+        // Stored 1200 x 1600, turned a quarter: 1600 x 1200, which fits the 800 x 600 page at half size.
+        val p = placeVideo(page, IntSize(1200, 1600), 90, null)!!
+        assertEquals(IntRect(0, 0, 800, 600), p.clip)
+        assertEquals(90f, p.rotation)
+        assertEquals(600f, p.scaleX * page.width, 0.01f)
+        assertEquals(800f, p.scaleY * page.height, 0.01f)
+        assertEquals(IntRect(0, 0, 1600, 1200), keptRect(IntSize(1200, 1600), 90, null))
+        assertEquals(null, placeVideo(page, IntSize.Zero, 0, null))
     }
 
     @Test fun sampleSizeKeepsLongEdgeAtOrBelow2048() {

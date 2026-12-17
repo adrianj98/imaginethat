@@ -6,6 +6,7 @@ import AVFoundation
 public final class VideoClock: ObservableObject {
     @Published public internal(set) var time: Double = 0
     @Published public internal(set) var duration: Double = 0
+    @Published public internal(set) var isPlaying = false
     weak var player: AVPlayer?
 
     public func seek(to seconds: Double) {
@@ -15,6 +16,18 @@ public final class VideoClock: ObservableObject {
     }
 
     public func pause() { player?.pause() }
+
+    /// Plays from the playhead, or from the start when it is at the end.
+    public func togglePlay() {
+        guard let player else { return }
+        if player.rate != 0 {
+            player.pause()
+        } else {
+            if duration > 0, now >= duration - 0.1 { seek(to: 0) }
+            player.play()
+        }
+        isPlaying = player.rate != 0
+    }
 
     /// Where the player really is, between ticks.
     public var now: Double { player?.currentTime().seconds.nonNaN ?? time }
@@ -58,6 +71,13 @@ struct VideoTimingSection: View {
             VStack(alignment: .leading, spacing: 10) {
                 SectionHeading(title: "Keyframes")
                 timeline
+                // The crop box covers the video, so playing it is here.
+                Button { clock.togglePlay() } label: {
+                    Label(clock.isPlaying ? "Pause" : "Play", systemImage: clock.isPlaying ? "pause.fill" : "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PillButtonStyle(dark: true, height: 32))
+                .help("Play the video; the crop box follows its keyframes")
                 HStack(spacing: 8) {
                     Button { jump(-1) } label: { Image(systemName: "chevron.left").frame(maxWidth: .infinity) }
                         .disabled(!keys.contains { $0.time < clock.time - 0.05 })

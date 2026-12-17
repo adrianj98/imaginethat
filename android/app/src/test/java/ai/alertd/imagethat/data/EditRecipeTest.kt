@@ -55,6 +55,33 @@ class EditRecipeTest {
         for (bad in listOf("nope", """{"crop":[[1]]}""", """{"rotation":45}""", """{"exposure":"x"}""")) assertNull(bad, EditRecipe.decode(bad))
     }
 
+    @Test fun aKeyframedCropEasesFromTheKeyframeBeforeThePlayhead() {
+        // As the Mac writes it, here out of order.
+        val r = EditRecipe.decode(
+            """{"crop":[[0,0],[0.5,0.5]],"cropKeys":[{"time":4,"crop":[[0.5,0.5],[0.5,0.5]]},{"time":2,"crop":[[0,0],[0.5,0.5]]}],"trimStart":1.5,"version":1}""",
+        )!!
+        assertEquals(listOf(2.0, 4.0), r.cropKeys!!.map { it.time })
+        assertEquals(1.5, r.trimStart!!, 0.0)
+        assertTrue(r.turnsOrCrops)
+        assertEquals(CropBox(0f, 0f, 0.5f, 0.5f), r.cropAt(0.0))
+        assertEquals(CropBox(0f, 0f, 0.5f, 0.5f), r.cropAt(2.0))
+        assertEquals(CropBox(0.25f, 0.25f, 0.5f, 0.5f), r.cropAt(3.0))
+        // Eased: a quarter of the way in time is less than a quarter of the way there.
+        assertEquals(0.078125f, r.cropAt(2.5)!!.x, 0.0001f)
+        assertEquals(CropBox(0.5f, 0.5f, 0.5f, 0.5f), r.cropAt(9.0))
+        // Saved again, the keyframes and trim are still there.
+        assertEquals(r, EditRecipe.decode(r.encoded()))
+    }
+
+    @Test fun withoutKeyframesTheCropIsTheSameThroughout() {
+        val r = EditRecipe.decode("""{"crop":[[0.1,0.2],[0.3,0.4]],"cropKeys":[]}""")!!
+        assertNull(r.cropKeys)
+        assertEquals(CropBox(0.1f, 0.2f, 0.3f, 0.4f), r.cropAt(7.0))
+        assertNull(EditRecipe().cropAt(1.0))
+        assertTrue(!EditRecipe().turnsOrCrops)
+        assertNull(EditRecipe.decode("""{"cropKeys":[{"time":1,"crop":[[0,0]]}]}"""))
+    }
+
     @Test fun fourTurnsComeBackToTheStart() {
         val r = EditRecipe(crop = listOf(listOf(0.125f, 0.25f), listOf(0.5f, 0.25f)))
         assertEquals(EditRecipe(rotation = 90, crop = listOf(listOf(0.5f, 0.125f), listOf(0.25f, 0.5f))), r.turned())

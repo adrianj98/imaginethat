@@ -1089,3 +1089,23 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Screen:** `ViewerScreen` sets `keepScreenOn` while the current page is a photo or video (also while editing one), and clears it when the viewer closes or shows a file it can't preview.
 - **Kept:** the app's own idle auto-lock still locks the vault over a photo or a paused video; only a playing video holds it off, as before.
 - **Checked:** `make android-test` passes with four new unit tests; the debug app and the emulator tests compile. The emulator tests were not run (no device attached); `doubleTapZoomsAnImageInAndBackOut` now accepts any zoom level instead of 250%.
+
+## 2026-12-17 — Android plays videos with the Mac's rotation, crop and crop keyframes
+- **Why:** the user asked that videos on mobile follow the keyframing done on the Mac. Android played every video as stored.
+- **What:** the player reads `.name.edit.json` beside the video and turns and crops the picture as it plays, the crop eased between keyframes with the Mac's curve (`EditRecipe.cropAt`). The video's view fills the page and is scaled, turned and moved inside it, cut to the kept part (`placeVideo`, re-applied every screen frame). Double-tap zoom, select-an-area and Copy work on the picture as shown. The picture stays hidden until the edits are read; a video whose edits can't be read plays as stored.
+- **Format:** `EditRecipe` on Android now has `cropKeys`, `trimStart` and `trimEnd`, so they survive if Android ever saves the file again.
+- **Not done:** trim is not applied on Android; videos can't be edited there.
+- **Checked:** `make android-test` with new tests for the keyframe easing and the placement; debug app and emulator tests compile. Not run on a phone or emulator (none attached).
+
+## 2026-12-17 — Scrubbing shows the frame, and its keyframed crop, as you drag (Mac and Android)
+- **Why:** the user asked that while scrubbing, the crop is worked out from the last keyframe. Both scrubbers only seeked on release, so the picture and its crop stood still during the drag.
+- **Mac:** `TransportBarView` seeks exactly while the slider is dragged, one seek at a time with the newest position next. The crop is drawn for the frame shown.
+- **Android:** the player's time bar seeks on every scrub move. This is for every video, not only keyframed ones.
+- **Note:** the user said "ios"; there is no iOS app, so this was done for the Mac.
+
+## 2026-12-17 — Mac: keyframe buttons, Play while editing, and a crop box you can move and resize
+- **Why:** the user reported the four keyframe buttons don't work, and asked to play the video while editing keyframes and to drag the crop box by its edges or its middle.
+- **Buttons:** with no keyframes, previous, remove and next are disabled, but `PillButtonStyle` drew disabled buttons like live ones. Disabled pill buttons are now dimmed, everywhere in the app. No fault was found in the add button by reading the code; it was not clicked through in the running app.
+- **Play:** a Play/Pause button under the keyframe timeline (`VideoClock.togglePlay`), since the crop box covers the video. The crop box follows the keyframes as it plays.
+- **Crop box:** a drag from an edge or corner resizes it (holding the shape where it is fixed, as with keyframes), a drag from inside moves it, and a drag from outside, or inside a box that takes in the whole picture, draws a new one (`CropOverlayView`). Photos get this too.
+- **Checked:** `make build`. Not tried in the running app.

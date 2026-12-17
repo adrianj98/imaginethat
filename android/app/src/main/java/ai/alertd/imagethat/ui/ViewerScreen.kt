@@ -2,6 +2,7 @@ package ai.alertd.imagethat.ui
 
 import ai.alertd.imagethat.ClipProvider
 import ai.alertd.imagethat.R
+import ai.alertd.imagethat.data.CropBox
 import ai.alertd.imagethat.data.EditRecipe
 import ai.alertd.imagethat.data.Item
 import ai.alertd.imagethat.data.LocalSource
@@ -72,6 +73,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -116,7 +118,9 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.TimeBar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -220,6 +224,51 @@ internal fun uprightToRaw(upright: IntRect, raw: IntSize, degrees: Int): IntRect
     else -> upright
 }
 
+/**
+ * The part of a [video] that [crop] keeps once it is turned clockwise by [rotation], in pixels of
+ * the turned picture.
+ */
+internal fun keptRect(video: IntSize, rotation: Int, crop: CropBox?): IntRect {
+    val quarter = rotation.mod(180) != 0
+    val w = if (quarter) video.height else video.width
+    val h = if (quarter) video.width else video.height
+    if (crop == null || w <= 0 || h <= 0) return IntRect(0, 0, w, h)
+    val l = Math.round(crop.x * w).coerceIn(0, w - 1)
+    val t = Math.round(crop.y * h).coerceIn(0, h - 1)
+    return IntRect(l, t, Math.round((crop.x + crop.width) * w).coerceIn(l + 1, w), Math.round((crop.y + crop.height) * h).coerceIn(t + 1, h))
+}
+
+/**
+ * How a turned and cropped video sits on its page. The video's view fills the page; it is scaled
+ * about the page's centre (stretched to the page as it is, so each side has its own factor),
+ * turned, moved, and then cut to [clip], the kept part fitted and centred on the page.
+ */
+internal data class VideoPlacement(
+    val clip: IntRect, val scaleX: Float, val scaleY: Float, val rotation: Float, val translationX: Float, val translationY: Float,
+)
+
+/** Where a [video] turned clockwise by [rotation] and cropped to [crop] goes on a [page]; null while a size is not known. */
+internal fun placeVideo(page: IntSize, video: IntSize, rotation: Int, crop: CropBox?): VideoPlacement? {
+    if (page.width <= 0 || page.height <= 0 || video.width <= 0 || video.height <= 0) return null
+    val degrees = rotation.mod(360)
+    val quarter = degrees % 180 != 0
+    val turnedW = (if (quarter) video.height else video.width).toFloat()
+    val turnedH = (if (quarter) video.width else video.height).toFloat()
+    val c = crop ?: CropBox(0f, 0f, 1f, 1f)
+    val keptW = turnedW * c.width
+    val keptH = turnedH * c.height
+    if (keptW <= 0f || keptH <= 0f) return null
+    val scale = minOf(page.width / keptW, page.height / keptH)
+    val left = (page.width - keptW * scale) / 2f
+    val top = (page.height - keptH * scale) / 2f
+    return VideoPlacement(
+        IntRect(Math.round(left), Math.round(top), Math.round(left + keptW * scale), Math.round(top + keptH * scale)),
+        video.width * scale / page.width, video.height * scale / page.height, degrees.toFloat(),
+        // The crop's centre goes to the page's centre.
+        (0.5f - (c.x + c.width / 2f)) * turnedW * scale, (0.5f - (c.y + c.height / 2f)) * turnedH * scale,
+    )
+}
+
 /** Copies are decoded at full size up to this many pixels, then halved until they fit (memory). */
 private const val MAX_COPY_PIXELS = 24_000_000L
 
@@ -231,11 +280,11 @@ internal fun copySampleSize(width: Int, height: Int): Int {
 }
 
 /**
- * What a page offers to Copy: the full-size [source] size of its picture, the zoom it is shown
- * at, and [capture], which returns the full-size pixels of a region of it (or all of it).
+ * What a page offers to Copy: the full-size [source] size of its picture as shown now, the zoom it
+ * is shown at, and [capture], which returns the full-size pixels of a region of it (or all of it).
  */
 private class CopyTarget(
-    val source: IntSize,
+    val source: () -> IntSize,
     val zoom: () -> Zoom,
     val pause: () -> Unit = {},
     val capture: suspend (region: IntRect?) -> Bitmap,
@@ -350,7 +399,7 @@ fun ViewerScreen(
         val t = target ?: return
         val item = cur ?: return
         val region = selection?.let { sel ->
-            selectionToSource(sel, pageSize, t.source, t.zoom()) ?: run {
+            selectionToSource(sel, pageSize, t.source(), t.zoom()) ?: run {
                 notice = "The selection is outside the picture"
                 return
             }
@@ -736,7 +785,7 @@ private fun ImagePage(
             ZoomableImage(l.bitmap, item.name, zoom, { zoom = it }, onTap)
             // Copies decode the file again at full size: the bitmap shown may be downsampled.
             DisposableEffect(l) {
-                onCopyTarget(CopyTarget(l.fullSize, zoom = { zoom }, capture = { region ->
+                onCopyTarget(CopyTarget({ l.fullSize }, zoom = { zoom }, capture = { region ->
                     if (l.recipe != null) copyEdited(source, item, l.recipe, l.fullSize, region) else copyImage(source, item, l.fullSize, region)
                 }))
                 onDispose { onCopyTarget(null) }
@@ -904,16 +953,26 @@ private suspend fun copyImage(source: VaultSource, item: Item, upright: IntSize,
     }
 }
 
-/** The video's current frame from the player's TextureView, at the video's own size, cropped to [region]. */
-private suspend fun copyFrame(texture: TextureView, video: IntSize, region: IntRect?): Bitmap {
+/**
+ * The video's current frame from the player's TextureView, at the video's own size, as it is
+ * shown: turned clockwise by [rotation] and cut to [kept] (see [keptRect]), then to [region] of that.
+ */
+private suspend fun copyFrame(texture: TextureView, video: IntSize, rotation: Int, kept: IntRect, region: IntRect?): Bitmap {
     val frame = withContext(Dispatchers.Main) { texture.getBitmap(video.width, video.height) } ?: throw IOException("No frame to copy")
-    if (region == null) return frame
+    val degrees = rotation.mod(360)
+    val want = if (region == null) kept else {
+        val l = (kept.left + region.left).coerceIn(kept.left, kept.right - 1)
+        val t = (kept.top + region.top).coerceIn(kept.top, kept.bottom - 1)
+        IntRect(l, t, (kept.left + region.right).coerceIn(l + 1, kept.right), (kept.top + region.bottom).coerceIn(t + 1, kept.bottom))
+    }
     return withContext(Dispatchers.Default) {
-        val l = region.left.coerceIn(0, frame.width - 1)
-        val t = region.top.coerceIn(0, frame.height - 1)
-        val cropped = Bitmap.createBitmap(frame, l, t, region.width.coerceIn(1, frame.width - l), region.height.coerceIn(1, frame.height - t))
-        if (cropped !== frame) frame.recycle()
-        cropped
+        val r = uprightToRaw(want, video, degrees)
+        val l = r.left.coerceIn(0, frame.width - 1)
+        val t = r.top.coerceIn(0, frame.height - 1)
+        val turn = if (degrees == 0) null else Matrix().apply { postRotate(degrees.toFloat()) }
+        val out = Bitmap.createBitmap(frame, l, t, r.width.coerceIn(1, frame.width - l), r.height.coerceIn(1, frame.height - t), turn, true)
+        if (out !== frame) frame.recycle()
+        out
     }
 }
 
@@ -987,13 +1046,63 @@ private fun VideoPage(
     var zoom by remember(item.path) { mutableStateOf(Zoom()) }
     var controlsShown by remember(item.path) { mutableStateOf(false) }
     DisposableEffect(item.path) { onDispose { onControls(false) } }
-    // Copy grabs the frame on screen once there is one: the TextureView holds it at the video's size.
+
+    // The rotation, crop and crop keyframes saved beside the video (by the Mac app): it plays
+    // that way, and the file is not changed. The picture stays hidden until they are known.
+    var edit by remember(item.path) { mutableStateOf<EditRecipe?>(null) }
+    var editKnown by remember(item.path) { mutableStateOf(false) }
+    var playerView by remember(item.path) { mutableStateOf<PlayerView?>(null) }
+    LaunchedEffect(item.path) {
+        edit = try {
+            source.loadRecipe(item.path)?.takeIf { it.turnsOrCrops }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null // A video whose edits can't be read still plays, as it is.
+        }
+        editKnown = true
+    }
     val tv = texture
     val vs = videoSize
-    val copyable = tv != null && vs != null && frameShown && error == null
-    DisposableEffect(copyable, tv, vs) {
+    val pv = playerView
+    val shape = edit
+    /** The crop at the playhead: eased from the keyframe before it, also right after a seek or while scrubbing. */
+    fun cropNow(): CropBox? = edit?.cropAt(player.currentPosition / 1000.0)
+    /** The part of the video shown now, in pixels of the turned video. */
+    fun keptNow(): IntRect? = videoSize?.let { keptRect(it, edit?.rotation ?: 0, cropNow()) }
+    if (shape != null && pv != null && tv != null && vs != null) {
+        LaunchedEffect(shape, pv, tv, vs) {
+            // The video's view takes the whole page, and is placed inside it here.
+            pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
+            val frame = pv.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame) ?: return@LaunchedEffect
+            var placed: VideoPlacement? = null
+            // Every screen frame: a keyframed crop moves with the playhead, and the page can change size.
+            while (true) {
+                val p = placeVideo(IntSize(frame.width, frame.height), vs, shape.rotation, cropNow())
+                if (p != null && p != placed) {
+                    placed = p
+                    tv.pivotX = tv.width / 2f
+                    tv.pivotY = tv.height / 2f
+                    tv.scaleX = p.scaleX
+                    tv.scaleY = p.scaleY
+                    tv.rotation = p.rotation
+                    tv.translationX = p.translationX
+                    tv.translationY = p.translationY
+                    frame.clipBounds = AndroidRect(p.clip.left, p.clip.top, p.clip.right, p.clip.bottom)
+                }
+                withFrameNanos { }
+            }
+        }
+    }
+
+    // Copy grabs the frame on screen once there is one: the TextureView holds it at the video's size.
+    val copyable = tv != null && vs != null && frameShown && error == null && editKnown
+    DisposableEffect(copyable, tv, vs, shape) {
         if (copyable) {
-            onCopyTarget(CopyTarget(vs!!, zoom = { zoom }, pause = { player.pause() }, capture = { region -> copyFrame(tv!!, vs, region) }))
+            onCopyTarget(CopyTarget(
+                { keptNow()?.size ?: vs!! }, zoom = { zoom }, pause = { player.pause() },
+                capture = { region -> copyFrame(tv!!, vs!!, shape?.rotation ?: 0, keptRect(vs, shape?.rotation ?: 0, cropNow()), region) },
+            ))
         }
         onDispose { if (copyable) onCopyTarget(null) }
     }
@@ -1028,7 +1137,7 @@ private fun VideoPage(
                     if (!taken && !onPlayerControls && travel <= viewConfiguration.touchSlop) {
                         val near = (down.position - lastTapAt).getDistance() < viewConfiguration.touchSlop * 4
                         if (upTime - lastTap < DOUBLE_TAP_MS && near) {
-                            zoom = zoom.toggled(down.position - Offset(size.width / 2f, size.height / 2f), size, videoSize)
+                            zoom = zoom.toggled(down.position - Offset(size.width / 2f, size.height / 2f), size, keptNow()?.size)
                             lastTap = 0L
                         } else {
                             lastTap = upTime
@@ -1043,6 +1152,14 @@ private fun VideoPage(
                 (LayoutInflater.from(ctx).inflate(R.layout.vault_player, null) as PlayerView).also {
                     it.player = player
                     texture = it.videoSurfaceView as? TextureView
+                    playerView = it
+                    // Scrubbing shows the frame under the finger as it moves (the player's own bar
+                    // only seeks on release), so a keyframed crop is the one for that moment.
+                    (it.findViewById<View>(androidx.media3.ui.R.id.exo_progress) as? TimeBar)?.addListener(object : TimeBar.OnScrubListener {
+                        override fun onScrubStart(timeBar: TimeBar, position: Long) = player.seekTo(position)
+                        override fun onScrubMove(timeBar: TimeBar, position: Long) = player.seekTo(position)
+                        override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) = Unit
+                    })
                     it.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
                         controlsShown = visibility == View.VISIBLE
                         onControls(controlsShown)
@@ -1052,6 +1169,7 @@ private fun VideoPage(
             // Only the picture is zoomed: the player's controls sit beside this frame, not inside it.
             update = { pv ->
                 pv.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame)?.apply {
+                    alpha = if (editKnown) 1f else 0f
                     scaleX = zoom.scale
                     scaleY = zoom.scale
                     translationX = zoom.offset.x

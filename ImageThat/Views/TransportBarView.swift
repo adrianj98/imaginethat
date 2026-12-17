@@ -17,6 +17,8 @@ public struct TransportBarView: View {
     var bufferedAhead: Double?
     @State private var isScrubbing = false
     @State private var scrubPosition: Double = 0
+    /// A scrub's seek is under way; the next one waits for it.
+    @State private var isSeeking = false
 
     public init(player: AVPlayer, currentTime: Binding<Double>, duration: Binding<Double>,
                 playRange: ClosedRange<Double>? = nil,
@@ -68,12 +70,12 @@ public struct TransportBarView: View {
                 .foregroundStyle(Color.white.opacity(0.82))
                 .padding(.leading, 4)
 
-            // Scrubber slider - only seek on explicit user drag
+            // Scrubber slider - only seeks on an explicit user drag, and follows it
             Slider(
                 value: Binding(
                     get: { isScrubbing ? scrubPosition : currentTime },
                     set: { newValue in
-                        if isScrubbing { scrubPosition = newValue }
+                        if isScrubbing { scrub(to: newValue) }
                     }
                 ),
                 in: 0...max(duration, 0.1)
@@ -83,7 +85,7 @@ public struct TransportBarView: View {
                     scrubPosition = currentTime
                 } else {
                     isScrubbing = false
-                    player.seek(to: CMTime(seconds: scrubPosition, preferredTimescale: 1000))
+                    player.seek(to: CMTime(seconds: scrubPosition, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
                     currentTime = scrubPosition
                 }
             }
@@ -178,6 +180,21 @@ public struct TransportBarView: View {
                 currentTime = r.lowerBound
             }
             player.play()
+        }
+    }
+
+    /// Shows the frame under the scrubber as it is dragged, so a keyframed
+    /// crop is the one for that moment, eased from the keyframe before it.
+    /// One exact seek at a time: the newest position goes next.
+    private func scrub(to seconds: Double) {
+        scrubPosition = seconds
+        guard !isSeeking else { return }
+        isSeeking = true
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+            DispatchQueue.main.async {
+                isSeeking = false
+                if isScrubbing, abs(scrubPosition - seconds) > 0.01 { scrub(to: scrubPosition) }
+            }
         }
     }
 
