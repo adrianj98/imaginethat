@@ -853,6 +853,14 @@ public class AppState: ObservableObject {
     }
 
     private func show(_ source: any MediaSource, history: [any MediaSource]) {
+        // A tile or Go Up may hold a remote source made before the vault's
+        // cache opened; without it there is no Cache File button.
+        var source = source
+        if let remote = source as? RemoteVaultSource, remote.cache == nil,
+           let cache = remoteCaches[RemoteLocation.passwordKey(server: remote.client.baseURL.absoluteString,
+                                                               vaultID: remote.vaultID)] {
+            source = remote.withCache(cache)
+        }
         mediaSource = source
         folderHistory = history
         viewMode = .grid

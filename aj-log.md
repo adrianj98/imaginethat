@@ -1148,3 +1148,8 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **What:** folders come first in the grid. Each tile shows up to four of the folder's photos and counts of folders, photos and videos; a locked vault shows a lock. One click opens it, and Go Up returns. A folder holding only folders no longer shows the "Open a folder" screen.
 - **Previews** are held in memory only. On a network source, showing a tile lists that folder and draws its thumbnails.
 - **Checked:** `make build`. `make test-logic` before pulling main: 202 passed, 1 failed ("every next video has a picture"), not checked against a build without this change. Tests skipped after that at the user's request. The grid wasn't looked at on screen.
+
+## 2026-12-22 — Mac: Cache File missing after opening folders from the grid
+- **Why:** the user saw no Cache File button and no cached bar on a server vault video.
+- **What:** a folder tile or Go Up could hold a remote source made before the vault's cache session opened. `AppState.show` now attaches the session.
+- **Checked:** `make build`. Not tried in the running app.
