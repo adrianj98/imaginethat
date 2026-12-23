@@ -19,7 +19,7 @@ public struct ContentView: View {
             Group {
                 if appState.showVaultUnlock {
                     VaultUnlockSheet()
-                } else if appState.mediaItems.isEmpty && !appState.isLoading {
+                } else if appState.mediaSource == nil && !appState.isLoading {
                     emptyState
                 } else if appState.isLoading {
                     ProgressView("Loading...")

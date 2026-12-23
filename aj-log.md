@@ -1142,3 +1142,9 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Why:** the user asked not to force an aspect ratio on keyframes. Every keyframe was held to the first one's shape.
 - **What:** each keyframe can have its own size and shape; the Aspect chips show with keyframes too and only hold the frame being drawn (Free by default). Playback already eased width and height separately, on the Mac and on Android, so the picture's shape changes smoothly between keyframes. Picking an Aspect no longer clears a keyframed crop.
 - **Checked:** `make build`. Not tried in the running app.
+
+## 2026-12-22 — Mac: folders in the grid
+- **Why:** the user asked to show folders in the grid view, with some icons in them.
+- **What:** folders come first in the grid. Each tile shows up to four of the folder's photos and counts of folders, photos and videos; a locked vault shows a lock. One click opens it, and Go Up returns. A folder holding only folders no longer shows the "Open a folder" screen.
+- **Previews** are held in memory only. On a network source, showing a tile lists that folder and draws its thumbnails.
+- **Checked:** `make build`. `make test-logic` before pulling main: 202 passed, 1 failed ("every next video has a picture"), not checked against a build without this change. Tests skipped after that at the user's request. The grid wasn't looked at on screen.

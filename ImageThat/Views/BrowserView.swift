@@ -26,6 +26,12 @@ public struct BrowserView: View {
             .map { (index: $0.offset, item: $0.element) }
     }
 
+    /// Folders can't be scored or labelled, so a filter hides them.
+    private var visibleFolders: [FolderTile] {
+        guard !appState.tagFilter.isOn else { return [] }
+        return appState.folderTiles.filter { searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText) }
+    }
+
     public init() {}
 
     public var body: some View {
@@ -34,6 +40,7 @@ public struct BrowserView: View {
 
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(visibleFolders) { FolderCell(tile: $0) }
                     ForEach(visibleItems, id: \.item.id) { entry in
                         ThumbnailCell(item: entry.item, index: entry.index)
                             .onTapGesture(count: 2) {
@@ -91,6 +98,7 @@ public struct BrowserView: View {
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(.return) {
+            guard appState.selectedItem != nil else { return .ignored }
             appState.viewMode = .detail
             return .handled
         }
@@ -191,6 +199,7 @@ public struct BrowserView: View {
         let root = source?.rootDisplayName ?? ""
         let title = components.last ?? root
         let parent = components.count > 1 ? components[components.count - 2] : (components.isEmpty ? nil : root)
+        let itemCount = appState.folderTiles.count + appState.mediaItems.count
         return HStack(spacing: 6) {
             if let parent, !parent.isEmpty {
                 Text(parent).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
@@ -199,7 +208,7 @@ public struct BrowserView: View {
                     .foregroundStyle(.tertiary)
             }
             Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-            Text(appState.mediaItems.count == 1 ? "1 item" : "\(appState.mediaItems.count) items")
+            Text(itemCount == 1 ? "1 item" : "\(itemCount) items")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 6)

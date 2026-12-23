@@ -63,6 +63,16 @@ public final class FolderSource: WritableMediaSource, @unchecked Sendable {
             }
     }
 
+    /// The vaults in this folder, which listSubdirectories leaves out.
+    public func vaultDirectories() -> [URL] {
+        let contents = (try? FileManager.default.contentsOfDirectory(
+            at: rootURL.appendingPathComponent(currentPath),
+            includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        return contents.filter {
+            FileManager.default.fileExists(atPath: $0.appendingPathComponent("gocryptfs.conf").path)
+        }
+    }
+
     public func loadImage(for item: MediaItem) async throws -> NSImage {
         guard let image = NSImage(contentsOf: item.url) else {
             throw MediaError.failedToLoadImage(item.name)

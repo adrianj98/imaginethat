@@ -17,9 +17,20 @@ public class AppState: ObservableObject {
     @Published public var mediaSource: (any MediaSource)? {
         // Prefetched media belongs to the old source, and after a lock it is
         // decrypted content that must not outlive the vault.
-        didSet { dropPrefetched() }
+        didSet {
+            dropPrefetched()
+            folderHistory = []
+            if mediaSource == nil { folderTiles = [] }
+        }
     }
     @Published public var mediaItems: [MediaItem] = []
+    /// The folders inside the one listed.
+    @Published public private(set) var folderTiles: [FolderTile] = []
+    private var folderPreviews: [FolderTile.ID: FolderPreview] = [:]
+    /// The folders opened from the grid to get here, for Go Up.
+    @Published private var folderHistory: [any MediaSource] = []
+    /// History for a vault opened from the grid, taken up once it is unlocked.
+    private var vaultReturn: (vault: URL, history: [any MediaSource])?
     @Published public var selectedIndex: Int = 0
     /// Counts a photo's edits, so its thumbnail is drawn again.
     @Published public private(set) var thumbnailRevisions: [MediaItem.ID: Int] = [:]
@@ -83,9 +94,6 @@ public class AppState: ObservableObject {
     private var prefetchGeneration = 0
 
     private static let lastFolderKey = "lastOpenedFolderURL"
-
-    /// Navigation history for going back/up
-    @Published public var navigationStack: [URL] = []
 
     /// Session password cache: vault path → password
     private var vaultPasswords: [String: String] = [:]
@@ -522,12 +530,12 @@ public class AppState: ObservableObject {
                     self.sidebarItems = [rootItem]
                 } else if let driveVault = source as? DriveVaultSource {
                     self.refreshDriveVaultSidebar(bridge: driveVault.bridge, path: driveVault.currentPath)
-                    self.loadMedia(from: driveVault)
                 } else if source is GoogleDriveSource {
                     await self.buildGoogleDriveSidebar()
                 } else if let remote = source as? RemoteVaultSource {
                     self.refreshRemoteVaultSidebar(remote)
                 }
+                self.reloadListing()
             } catch {
                 self.errorMessage = error.localizedDescription
             }
@@ -709,6 +717,8 @@ public class AppState: ObservableObject {
                 if let vaultSource = self.mediaSource as? VaultSource,
                    vaultSource.currentPath == vaultPath {
                     self.openDirectory(url: sidebarItem.url)
+                } else {
+                    reloadListing()
                 }
             } catch {
                 self.errorMessage = error.localizedDescription
@@ -788,13 +798,107 @@ public class AppState: ObservableObject {
     // MARK: - Directory navigation
 
     public var canGoUp: Bool {
-        !navigationStack.isEmpty
+        !folderHistory.isEmpty || parentPath != nil
+    }
+
+    /// The parent of a folder inside a vault, however it was reached.
+    private var parentPath: String? {
+        guard let source = mediaSource,
+              source is VaultSource || source is DriveVaultSource || source is RemoteVaultSource,
+              !source.currentPath.isEmpty else { return nil }
+        return source.currentPath.split(separator: "/").dropLast().joined(separator: "/")
     }
 
     public func goUp() {
-        guard let parentURL = navigationStack.popLast() else { return }
-        // Don't push to stack again — we're going back
-        loadFolderWithoutPush(url: parentURL)
+        var history = folderHistory
+        if let previous = history.popLast() {
+            show(previous, history: history)
+        } else if let path = parentPath, let source = mediaSource {
+            show(source.source(at: path), history: [])
+        }
+    }
+
+    public func openFolder(_ tile: FolderTile) {
+        guard let current = mediaSource else { return }
+        let history = folderHistory + [current]
+        // So that clicking the sidebar's selected row goes back to it.
+        selectedSidebarItem = nil
+        switch tile.target {
+        case .vault(let url):
+            vaultReturn = (url, history)
+            tryUnlockVault(url: url, rebuildSidebar: false)
+        case .folder(let source):
+            if let drive = source as? GoogleDriveSource {
+                openDriveFolder(drive, history: history)
+            } else {
+                show(source, history: history)
+            }
+        }
+    }
+
+    /// A Drive folder may turn out to be a vault, which has to be unlocked.
+    private func openDriveFolder(_ source: GoogleDriveSource, history: [any MediaSource]) {
+        let from = mediaSource as AnyObject?
+        Task {
+            var isVault = driveVaultBridges[source.folderId] != nil
+            if !isVault {
+                isVault = await GoogleDriveService.shared.findVaultRoot(forDescendant: source.folderId) != nil
+            }
+            if isVault {
+                navigateToGoogleDriveFolder(folderId: source.folderId)
+            } else if from === (mediaSource as AnyObject?) {
+                show(source, history: history)
+            }
+        }
+    }
+
+    private func show(_ source: any MediaSource, history: [any MediaSource]) {
+        mediaSource = source
+        folderHistory = history
+        viewMode = .grid
+        selectedIndex = 0
+        loadMedia(from: source)
+    }
+
+    /// Lists the folder again, after folders in it were added or removed.
+    private func reloadListing() {
+        if let source = mediaSource { loadMedia(from: source) }
+    }
+
+    nonisolated private static func folderTiles(in source: any MediaSource) async -> [FolderTile] {
+        var tiles = ((try? await source.listSubdirectories()) ?? []).map { entry -> FolderTile in
+            // A plain folder's child is rooted at itself, as from the sidebar.
+            let child: any MediaSource
+            if let folder = source as? FolderSource {
+                child = FolderSource(rootURL: folder.rootURL.appendingPathComponent(entry.relativePath))
+            } else {
+                child = source.source(at: entry.relativePath)
+            }
+            return FolderTile(name: entry.name, target: .folder(child))
+        }
+        if let folder = source as? FolderSource {
+            tiles += folder.vaultDirectories().map { FolderTile(name: $0.lastPathComponent, target: .vault($0)) }
+        }
+        return tiles.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// Counts what a folder holds and draws up to four of its photos.
+    public func folderPreview(for tile: FolderTile) async -> FolderPreview? {
+        if let known = folderPreviews[tile.id] { return known }
+        guard case .folder(let source) = tile.target,
+              let items = try? await source.listMedia() else { return nil }
+        var preview = FolderPreview()
+        preview.photos = items.filter { $0.mediaType == .image }.count
+        preview.videos = items.count - preview.photos
+        preview.folders = (try? await source.listSubdirectories())?.count ?? 0
+        for item in items.filter({ $0.mediaType == .image }).prefix(4) {
+            if Task.isCancelled { return nil }
+            if let drawn = await drawThumbnail(for: item, size: CGSize(width: 80, height: 80), source: source) {
+                preview.images.append(drawn.image)
+            }
+        }
+        folderPreviews[tile.id] = preview
+        return preview
     }
 
     // MARK: - Image navigation
@@ -843,6 +947,20 @@ public class AppState: ObservableObject {
         }
         guard let source = mediaSource else { return nil }
         let revision = thumbnailRevisions[item.id]
+        guard let (image, isEdited) = await drawThumbnail(for: item, size: size, source: source) else { return nil }
+        // Edited again meanwhile: this one is already out of date.
+        if thumbnailRevisions[item.id] == revision {
+            thumbnailCache.set(image, for: item.id)
+            if isEdited != editedItems.contains(item.id) {
+                if isEdited { editedItems.insert(item.id) } else { editedItems.remove(item.id) }
+            }
+        }
+        return image
+    }
+
+    /// A thumbnail with the file's saved edits applied.
+    private func drawThumbnail(for item: MediaItem, size: CGSize,
+                               source: any MediaSource) async -> (image: NSImage, isEdited: Bool)? {
         guard var image = await originalThumbnail(for: item, size: size, source: source) else { return nil }
         // The caches below keep the original's preview; its edits go on top.
         var isEdited = false
@@ -854,14 +972,7 @@ public class AppState: ObservableObject {
             let edited = await Task.detached(priority: .utility) { EditPixels(cg)?.render(recipe) }.value
             if let edited { image = NSImage(cgImage: edited, size: .zero) }
         }
-        // Edited again meanwhile: this one is already out of date.
-        if thumbnailRevisions[item.id] == revision {
-            thumbnailCache.set(image, for: item.id)
-            if isEdited != editedItems.contains(item.id) {
-                if isEdited { editedItems.insert(item.id) } else { editedItems.remove(item.id) }
-            }
-        }
-        return image
+        return (image, isEdited)
     }
 
     private func originalThumbnail(for item: MediaItem, size: CGSize, source: any MediaSource) async -> NSImage? {
@@ -960,6 +1071,8 @@ public class AppState: ObservableObject {
                 vaultBridges[url.path] = bridge
                 let source = VaultSource(bridge: bridge)
                 self.mediaSource = source
+                if let pending = vaultReturn, pending.vault == url { folderHistory = pending.history }
+                vaultReturn = nil
                 self.viewMode = .grid
                 self.selectedIndex = 0
                 if rebuildSidebar {
@@ -996,11 +1109,15 @@ public class AppState: ObservableObject {
 
         currentLoadTask = Task {
             do {
+                async let folders = Self.folderTiles(in: source)
                 let items = try await source.listMedia()
+                let tiles = await folders
                 loadingTask.cancel()
                 // Only apply results if this is still the current load
                 guard myGeneration == self.loadGeneration else { return }
                 self.mediaItems = items
+                self.folderPreviews = [:]
+                self.folderTiles = tiles
                 self.loadTags(from: source)
 
                 // Resolve pending selection if set
@@ -1014,6 +1131,7 @@ public class AppState: ObservableObject {
             } catch {
                 loadingTask.cancel()
                 guard myGeneration == self.loadGeneration else { return }
+                self.folderTiles = []
                 self.errorMessage = error.localizedDescription
                 self.isLoading = false
             }
@@ -1279,6 +1397,8 @@ public class AppState: ObservableObject {
                 if let current = self.mediaSource as? DriveVaultSource, current.bridge === bridge,
                    current.currentPath == path || current.currentPath.hasPrefix(path + "/") {
                     self.navigateToDriveVaultFolder(rootFolderId: rootId, path: "")
+                } else {
+                    reloadListing()
                 }
             } catch {
                 self.errorMessage = error.localizedDescription
@@ -1312,6 +1432,8 @@ public class AppState: ObservableObject {
                 await buildGoogleDriveSidebar()
                 if let driveSource = mediaSource as? GoogleDriveSource, driveSource.folderId == folderId {
                     navigateToGoogleDriveFolder(folderId: "root")
+                } else {
+                    reloadListing()
                 }
             } catch {
                 errorMessage = error.localizedDescription
@@ -1775,6 +1897,8 @@ extension AppState {
                    current.vaultID == vaultID, current.currentPath == path || current.currentPath.hasPrefix(path + "/") {
                     let key = RemoteLocation.passwordKey(server: location.server, vaultID: vaultID)
                     showRemoteVault(client: client, vaultID: vaultID, key: key, path: "")
+                } else {
+                    reloadListing()
                 }
             } catch {
                 errorMessage = error.localizedDescription
@@ -1871,7 +1995,9 @@ extension AppState {
         remoteCaches[key] = bridge
         if let current = mediaSource as? RemoteVaultSource, current.cache == nil,
            current.vaultID == vaultID, current.client.baseURL.absoluteString == server {
+            let history = folderHistory
             mediaSource = current.withCache(bridge)
+            folderHistory = history
             cacheRevision += 1
         }
     }
