@@ -1172,3 +1172,8 @@ User: the app gets busy with background work; the image or video on screen must 
 - **Android:** the viewer sets the focus; thumbnails have their own 6 threads.
 - **Not covered:** uploads, plain (non-vault) Google Drive files, and server-decrypt servers on Android, which don't go through the network cache. Cancelling a Cache File that is waiting takes effect when its turn comes.
 - **Checked:** new Go tests (with -race): on a simulated 8 MB/s link with 8 other downloads the viewed 2 MB file took 0.32 s of 2.9 s. All Go suites and web tests pass; Mac 206 passed, 1 failed (the known "every next video has a picture"); Android unit tests pass.
+
+## 2026-12-30 — Release v0.9.0
+- **Why:** the user asked to push everything and create a release.
+- **What:** everything since v0.8.0: caching the rest of an open video, cached badges, viewed file first with download slots, Android offline files together and Cache button, video crop/trim/keyframes, scores and labels, folders in the Mac grid. Tag `v0.9.0` builds the Android APK and web server; the Mac app isn't part of releases.
+- **Emulator:** 25 tests, 3 failed (video-frame copy and two fullscreen tests, which failed before this work too).
