@@ -725,20 +725,20 @@ public struct DetailView: View {
     }
 
     private var folderName: String? {
-        guard let source = appState.mediaSource else { return nil }
+        guard let source = appState.source(for: appState.selectedItem) else { return nil }
         let last = source.currentPath.split(separator: "/").last.map(String.init)
         return last ?? source.rootDisplayName
     }
 
     private var locationLabel: String? {
-        guard let source = appState.mediaSource else { return nil }
+        guard let source = appState.source(for: appState.selectedItem) else { return nil }
         let path = source.currentPath
         return path.isEmpty ? source.rootDisplayName : "\(source.rootDisplayName) / \(path)"
     }
 
     private func infoFootnote(for item: MediaItem) -> String? {
-        let encrypted = appState.mediaSource is VaultSource || appState.mediaSource is DriveVaultSource
-            || appState.mediaSource is RemoteVaultSource
+        let source = appState.source(for: item)
+        let encrypted = source is VaultSource || source is DriveVaultSource || source is RemoteVaultSource
         guard encrypted else { return nil }
         return item.mediaType == .video
             ? "Streamed out of the vault and decrypted in small ranges as it plays."
@@ -913,7 +913,7 @@ public struct DetailView: View {
         sourceCGImage = nil
         originalCG = nil
         Task(priority: .userInitiated) {
-            guard let source = appState.mediaSource else { return }
+            guard let source = appState.source(for: item) else { return }
             let photo = try? await LoadedPhoto.load(item, from: source)
             // Another photo may have been opened meanwhile.
             guard appState.selectedItem?.id == item.id else { return }
@@ -925,7 +925,7 @@ public struct DetailView: View {
 
     /// A video's rotation and crop, saved beside it.
     private func loadVideoEdits(_ item: MediaItem) {
-        guard let store = appState.mediaSource as? EditRecipeStore else { return }
+        guard let store = appState.source(for: item) as? EditRecipeStore else { return }
         Task {
             let recipe: EditRecipe?
             do {
@@ -1010,7 +1010,7 @@ public struct DetailView: View {
     /// The source that keeps edit recipes, when the photo can have them.
     private var recipeStore: EditRecipeStore? {
         guard appState.isSourceWritable else { return nil }
-        return appState.mediaSource as? EditRecipeStore
+        return appState.source(for: appState.selectedItem) as? EditRecipeStore
     }
 
     /// Puts the original with `recipe` on screen (the original alone for nil).
@@ -1139,7 +1139,7 @@ public struct DetailView: View {
 
     /// Writes the edits into the original; any saved edits are then part of it.
     private func saveImageReplace() async {
-        guard let item = appState.selectedItem, let source = appState.mediaSource as? WritableMediaSource else { return }
+        guard let item = appState.selectedItem, let source = appState.source(for: item) as? WritableMediaSource else { return }
         guard let sourceCG = originalCG else { return }
 
         let format = item.url.pathExtension.lowercased() == "png" ? "png" : "jpeg"
@@ -1149,7 +1149,7 @@ public struct DetailView: View {
             let imageData = try await export(recipe, sourceCG, format, item, source)
             try await source.saveImage(imageData, for: item)
             // The edits are in the pixels now; a recipe would apply them twice.
-            if let store = appState.mediaSource as? EditRecipeStore {
+            if let store = source as? EditRecipeStore {
                 try await store.saveEditRecipe(nil, for: item)
             }
             appState.invalidateThumbnail(for: item)
@@ -1180,7 +1180,7 @@ public struct DetailView: View {
     }
 
     private func saveImageCopy() async {
-        guard let item = appState.selectedItem, let source = appState.mediaSource as? WritableMediaSource else { return }
+        guard let item = appState.selectedItem, let source = appState.source(for: item) as? WritableMediaSource else { return }
         guard let sourceCG = originalCG else { return }
 
         let format = item.url.pathExtension.lowercased() == "png" ? "png" : "jpeg"

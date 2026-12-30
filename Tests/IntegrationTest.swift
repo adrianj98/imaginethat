@@ -258,6 +258,9 @@ struct IntegrationTest {
         // === Test 11: Next video in the viewer ===
         await NextVideoTest.run { check($0, $1, $2) }
 
+        // === Test 12: Labels across folders ===
+        await TagIndexTest.run(plain: plainDir, vault: vaultDir) { check($0, $1, $2) }
+
         // === Summary ===
         print("\n=== Results: \(passed) passed, \(failed) failed ===")
         if failed > 0 {

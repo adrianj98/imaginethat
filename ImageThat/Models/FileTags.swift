@@ -73,7 +73,10 @@ public struct TagFilter: Equatable, Sendable {
 
     public var isOn: Bool { minScore > 0 || label != nil }
 
-    public init() {}
+    public init(minScore: Int = 0, label: String? = nil) {
+        self.minScore = minScore
+        self.label = label
+    }
 
     public func allows(_ tags: FileTags) -> Bool {
         tags.score >= minScore && (label.map(tags.has) ?? true)

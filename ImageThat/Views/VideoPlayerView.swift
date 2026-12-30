@@ -141,7 +141,7 @@ public struct VideoPlayerView: View {
     }
 
     private func loadVideo() {
-        guard let source = appState.mediaSource else { return }
+        guard let source = appState.source(for: item) else { return }
 
         do {
             let avPlayer = try AVPlayer(playerItem: source.createPlayerItem(for: item))

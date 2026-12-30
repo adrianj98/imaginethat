@@ -43,6 +43,25 @@ public class AppState: ObservableObject {
     private var tagWork: Task<Void, Never>?
     private var tagsPending = 0
     private weak var tagsSource: AnyObject?
+    /// Folders with a tag changed here, so a scan doesn't put back what it
+    /// read before the change.
+    private var editedTagFolders: Set<String> = []
+    /// Tags of every folder seen, in all open places.
+    private var tagIndex = TagIndex()
+    private var tagPlaces: [String: TagPlace] = [TagPlace.localKey: .local]
+    /// Every label in use, most used first, and how many files have a score.
+    @Published public private(set) var allLabels: [LabelCount] = []
+    @Published public private(set) var scoredCount = 0
+    /// Scans under way.
+    @Published public private(set) var tagScans = 0
+    /// Folders scanned in this session, by place.
+    private var scannedRoots: [String: [String]] = [:]
+    private var tagIndexSaves: [String: Task<Void, Never>] = [:]
+    private var tagIndexWrite: Task<Void, Never>?
+    private var lastTagSync = Date.distantPast
+    private var tagSyncTimer: Task<Void, Never>?
+    /// The file Show in Folder is about to select.
+    private var revealName: String?
     /// The file the user is being asked about deleting, or moving.
     @Published public var pendingDelete: MediaItem?
     @Published public var pendingMove: MediaItem?
@@ -174,6 +193,8 @@ public class AppState: ObservableObject {
         loadSavedPasswords()
         restoreGoogleDriveSession()
         restoreServers()
+        restoreTagIndex(.local)
+        startTagSync()
         let args = CommandLine.arguments
         if args.count > 1 {
             let url = URL(fileURLWithPath: args[1])
@@ -248,7 +269,7 @@ public class AppState: ObservableObject {
         var path = ""
         if viewMode == .detail, mediaItems.indices.contains(selectedIndex) {
             path = mediaItems[selectedIndex].url.path
-            switch mediaSource {
+            switch source(for: mediaItems[selectedIndex]) {
             case let source as RemoteVaultSource: bridge = source.cache
             case let source as DriveVaultSource: bridge = source.bridge
             case let source as VaultSource: bridge = source.bridge
@@ -278,7 +299,7 @@ public class AppState: ObservableObject {
 
     public func preloadImage(for item: MediaItem) async {
         guard imagePreloadCache[item.id] == nil, item.mediaType == .image,
-              let source = mediaSource else { return }
+              let source = source(for: item) else { return }
         let generation = prefetchGeneration
         guard let photo = try? await LoadedPhoto.load(item, from: source),
               generation == prefetchGeneration else { return }
@@ -295,7 +316,7 @@ public class AppState: ObservableObject {
     /// transport; local vaults are already on disk and skip it. Kept on disk,
     /// it also survives going back and forth.
     private func prefetchVideo(_ item: MediaItem) {
-        guard videoPrefetch?.id != item.id, let source = mediaSource else { return }
+        guard videoPrefetch?.id != item.id, let source = source(for: item) else { return }
         videoPrefetch?.task.cancel()
         videoPrefetch = (item.id, Task.detached(priority: .utility) {
             await source.prefetch(item)
@@ -528,7 +549,7 @@ public class AppState: ObservableObject {
     // MARK: - File operations
 
     public func moveItem(_ item: MediaItem, to destinationPath: String) {
-        guard let source = mediaSource as? WritableMediaSource else { return }
+        guard let source = source(for: item) as? WritableMediaSource else { return }
         Task {
             do {
                 // Already there.
@@ -571,7 +592,7 @@ public class AppState: ObservableObject {
     }
 
     public func deleteItem(_ item: MediaItem) {
-        guard let source = mediaSource as? WritableMediaSource else { return }
+        guard let source = source(for: item) as? WritableMediaSource else { return }
         Task {
             do {
                 await tagWork?.value
@@ -587,7 +608,7 @@ public class AppState: ObservableObject {
     /// Asks where to move `item`: any folder on this Mac for a plain folder's
     /// file, otherwise one in the same vault or Drive.
     public func requestMove(_ item: MediaItem) {
-        guard let source = mediaSource as? WritableMediaSource else { return }
+        guard let source = source(for: item) as? WritableMediaSource else { return }
         guard let folder = source as? FolderSource else {
             pendingMove = item
             return
@@ -612,7 +633,7 @@ public class AppState: ObservableObject {
 
     // MARK: - Scores and labels
 
-    public var canTag: Bool { isSourceWritable && mediaSource is any FileTagStore }
+    public var canTag: Bool { isSourceWritable && source(for: selectedItem) is any FileTagStore }
 
     public func tags(for item: MediaItem) -> FileTags { tags[item.url] ?? FileTags() }
 
@@ -632,7 +653,9 @@ public class AppState: ObservableObject {
     public func addLabel(_ label: String, to item: MediaItem) {
         let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty else { return }
-        updateTags(of: item) { if !$0.has(label) { $0.labels.append(label) } }
+        // One spelling per label, however it was typed.
+        let known = allLabels.first { $0.id == label.lowercased() }?.name ?? label
+        updateTags(of: item) { if !$0.has(known) { $0.labels.append(known) } }
     }
 
     public func removeLabel(_ label: String, from item: MediaItem) {
@@ -641,18 +664,19 @@ public class AppState: ObservableObject {
 
     /// Shown at once, then saved onto what the folder's file holds by then.
     private func updateTags(of item: MediaItem, _ change: @escaping @Sendable (inout FileTags) -> Void) {
-        guard canTag, let source = mediaSource, let store = source as? any FileTagStore else { return }
+        guard canTag, let listing = mediaSource, let store = source(for: item) as? any FileTagStore else { return }
         var shown = tags(for: item)
         change(&shown)
         tags[item.url] = shown
-        let folder = source.currentPath
+        let folder = store.currentPath
         queueTagWork {
             do {
                 let saved = try await store.updateTags(of: item.name, in: folder, change)
-                if self.tagsPending == 1, self.isShowing(source) { self.tags[item.url] = saved }
+                self.indexTags(saved, of: item.name, in: folder, store)
+                if self.tagsPending == 1, self.isShowing(listing) { self.tags[item.url] = saved }
             } catch {
                 self.errorMessage = "Couldn't save the score or labels: \(error.localizedDescription)"
-                if self.isShowing(source) { self.loadTags(from: source) }
+                if self.isShowing(listing) { self.loadTags(from: listing) }
             }
         }
     }
@@ -665,8 +689,12 @@ public class AppState: ObservableObject {
             do {
                 let moved = try await from.loadTags(in: oldFolder).files[item.name]
                 guard let moved else { return }
-                if let to { try await to.updateTags(of: item.name, in: folder) { $0 = moved } }
+                if let to {
+                    let saved = try await to.updateTags(of: item.name, in: folder) { $0 = moved }
+                    self.indexTags(saved, of: item.name, in: folder, to)
+                }
                 try await from.updateTags(of: item.name, in: oldFolder) { $0 = FileTags() }
+                self.indexTags(FileTags(), of: item.name, in: oldFolder, from)
             } catch {
                 // A deleted file's leftover tags do no harm.
                 if to != nil { self.errorMessage = "The file was moved, but not its score and labels: \(error.localizedDescription)" }
@@ -695,6 +723,14 @@ public class AppState: ObservableObject {
             tags = [:]
             tagFilter = TagFilter()
         }
+        if let results = source as? TagResultsSource {
+            tags = results.tags
+            for (store, files) in results.freshTags {
+                guard let (place, folder) = tagPlace(of: store, folder: store.currentPath) else { continue }
+                Task { await scanned(files, in: folder, of: place) }
+            }
+            return
+        }
         guard let store = source as? any FileTagStore else { return }
         let items = mediaItems
         Task {
@@ -704,10 +740,254 @@ public class AppState: ObservableObject {
                 guard let loaded = try? await store.loadTags(in: source.currentPath) else { return }
                 found = loaded
             } while tagsPending > 0
+            if let (place, folder) = tagPlace(of: store, folder: store.currentPath) {
+                await scanned(found.files, in: folder, of: place)
+                scanTags(place, from: folder)
+            }
             guard isShowing(source) else { return }
             tags = Dictionary(items.compactMap { item in found.files[item.name].map { (item.url, $0) } },
                               uniquingKeysWith: { a, _ in a })
         }
+    }
+
+    // MARK: - Labels across all folders
+
+    /// The source that reads and changes `item`. In a list of files from
+    /// everywhere that is its own folder's; otherwise the one listed.
+    public func source(for item: MediaItem?) -> (any MediaSource)? {
+        guard let results = mediaSource as? TagResultsSource else { return mediaSource }
+        return item.flatMap(results.home)
+    }
+
+    /// The source to keep `item` offline with, when it can be.
+    public func offlineCaching(for item: MediaItem) -> (any OfflineCaching)? {
+        guard let source = source(for: item) as? any OfflineCaching, source.canCache else { return nil }
+        return source
+    }
+
+    private func draggedItem(_ transfer: MediaTransfer) -> MediaItem? {
+        mediaItems.first {
+            let own = MediaTransfer(for: $0, source: source(for: $0))
+            return own?.itemRelativePath == transfer.itemRelativePath && own?.sourceRootPath == transfer.sourceRootPath
+        }
+    }
+
+    /// Lists every file the filter allows, from all places opened so far.
+    public func showEverywhere(_ filter: TagFilter) {
+        let folders = tagIndex.matches(filter).compactMap { match -> TagResultsSource.Folder? in
+            guard let place = tagPlaces[match.place] else { return nil }
+            return .init(source: place.open(match.folder), files: match.files)
+        }
+        var history = folderHistory
+        if let current = mediaSource, !(current is TagResultsSource) { history.append(current) }
+        selectedSidebarItem = nil
+        showVaultUnlock = false
+        show(TagResultsSource(filter: filter, folders: folders), history: history)
+    }
+
+    /// Opens the folder of a file in the results, with the file selected.
+    public func showInFolder(_ item: MediaItem) {
+        guard let results = mediaSource as? TagResultsSource, let home = results.home(of: item) else { return }
+        let history = folderHistory + [results]
+        show(home, history: history)
+        revealName = item.name
+    }
+
+    /// Keeps the index in step with the folders' own files, which other apps
+    /// and devices change too: now and then, and on coming back to the app.
+    private func startTagSync() {
+        guard tagSyncTimer == nil else { return }
+        syncKnownLocalFolders()
+        lastTagSync = Date()
+        tagSyncTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(900))
+                self?.syncTagsIfDue()
+            }
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(appBecameActive),
+                                               name: NSApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    @objc private func appBecameActive() { syncTagsIfDue() }
+
+    private func syncTagsIfDue() {
+        guard NSApp.isActive, Date().timeIntervalSince(lastTagSync) > 300 else { return }
+        rescanTags()
+    }
+
+    /// Plain folders known from before but not opened in this session.
+    private func syncKnownLocalFolders() {
+        let roots = scannedRoots[TagPlace.localKey] ?? []
+        let known = (tagIndex.places[TagPlace.localKey] ?? [:]).keys.filter { folder in
+            !roots.contains { TagIndex.isInside(folder, $0) }
+        }
+        guard !known.isEmpty else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            for folder in known {
+                let store = TagPlace.local.open(folder)
+                if FileManager.default.fileExists(atPath: folder) {
+                    guard let tags = try? await store.loadTags(in: "") else { continue }
+                    await self?.scanned(tags.files, in: folder, of: .local)
+                } else if !TagIndex.isInside(folder, "/Volumes") {
+                    // A drive that isn't plugged in keeps its labels.
+                    await self?.scanned([:], in: folder, of: .local)
+                }
+            }
+        }
+    }
+
+    /// Sync Labels: also lists results again, which would be in the way
+    /// when it happened by itself.
+    public func syncLabelsNow() {
+        rescanTags()
+        if mediaSource is TagResultsSource, viewMode == .grid { reloadListing() }
+    }
+
+    /// Reads the tag files again of everything opened in this session.
+    public func rescanTags() {
+        guard tagScans == 0 else { return }
+        lastTagSync = Date()
+        if let source = mediaSource, !(source is TagResultsSource) { loadTags(from: source) }
+        syncKnownLocalFolders()
+        let roots = scannedRoots
+        scannedRoots = [:]
+        for (key, folders) in roots {
+            guard let place = tagPlaces[key] else { continue }
+            for folder in folders { scanTags(place, from: folder) }
+        }
+    }
+
+    /// The place a tag file's folder is in, and its name there.
+    private func tagPlace(of store: any FileTagStore, folder: String) -> (TagPlace, String)? {
+        let path = folder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let key: String
+        let make: () -> TagPlace
+        switch store {
+        case let source as FolderSource:
+            return (.local, TagPlace.localFolder(source.rootURL.appendingPathComponent(folder)))
+        case let source as VaultSource:
+            let bridge = source.bridge
+            key = bridge.vaultPath.path
+            make = { TagPlace(key: key, name: source.rootDisplayName, bridge: bridge) {
+                VaultSource(bridge: bridge, currentPath: $0)
+            } }
+        case let source as DriveVaultSource:
+            let bridge = source.bridge
+            guard let id = driveVaultBridges.first(where: { $0.value === bridge })?.key else { return nil }
+            key = "gdrive://\(id)"
+            make = { TagPlace(key: key, name: source.rootDisplayName, bridge: bridge) {
+                DriveVaultSource(bridge: bridge, currentPath: $0)
+            } }
+        case let source as RemoteVaultSource:
+            let (client, id, name, cache) = (source.client, source.vaultID, source.vaultName, source.cache)
+            key = RemoteLocation.passwordKey(server: client.baseURL.absoluteString, vaultID: id)
+            make = { TagPlace(key: key, name: name, bridge: cache) {
+                RemoteVaultSource(client: client, vaultID: id, vaultName: name, currentPath: $0, cache: cache)
+            } }
+        default:
+            return nil
+        }
+        if let known = tagPlaces[key] { return (known, path) }
+        let place = make()
+        restoreTagIndex(place)
+        return (place, path)
+    }
+
+    /// Takes a place up, with what was found in it last time.
+    private func restoreTagIndex(_ place: TagPlace) {
+        tagPlaces[place.key] = place
+        guard let saved = TagIndexStore.load(place) else { return }
+        tagIndex.restore(saved, of: place.key)
+        countLabels()
+    }
+
+    private func forgetTagPlace(_ key: String) {
+        guard let place = tagPlaces.removeValue(forKey: key) else { return }
+        tagIndexSaves.removeValue(forKey: key)?.cancel()
+        scannedRoots[key] = nil
+        tagIndex.removePlace(key)
+        TagIndexStore.remove(place)
+        countLabels()
+    }
+
+    private func countLabels() {
+        let labels = tagIndex.labels, scored = tagIndex.scoredCount
+        if labels != allLabels { allLabels = labels }
+        if scored != scoredCount { scoredCount = scored }
+    }
+
+    private func indexTags(_ tags: FileTags, of name: String, in folder: String, _ store: any FileTagStore) {
+        guard let (place, folder) = tagPlace(of: store, folder: folder) else { return }
+        editedTagFolders.insert(place.key + "\n" + folder)
+        var files = tagIndex.places[place.key]?[folder] ?? [:]
+        files[name] = tags.isEmpty ? nil : tags
+        if tagIndex.set(files, in: folder, of: place.key) { tagIndexChanged(place) }
+    }
+
+    private func dropFromTagIndex(_ deleted: any FileTagStore) {
+        guard let (place, folder) = tagPlace(of: deleted, folder: deleted.currentPath) else { return }
+        if tagIndex.prune(place.key, under: folder, keep: { _ in false }) { tagIndexChanged(place) }
+    }
+
+    /// Counts and saves a moment later, so a scan's many finds do so once.
+    private func tagIndexChanged(_ place: TagPlace) {
+        guard tagIndexSaves[place.key] == nil else { return }
+        tagIndexSaves[place.key] = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            tagIndexSaves[place.key] = nil
+            countLabels()
+            let folders = tagIndex.places[place.key] ?? [:]
+            guard let current = tagPlaces[place.key] else { return }
+            let previous = tagIndexWrite
+            tagIndexWrite = Task.detached(priority: .utility) {
+                await previous?.value
+                try? TagIndexStore.save(folders, of: current)
+            }
+        }
+    }
+
+    /// Reads the tags of a vault, or of a plain folder and those in it, once a
+    /// session: other devices may have changed them.
+    private func scanTags(_ place: TagPlace, from folder: String) {
+        let root = place.isLocal ? folder : ""
+        if place.isLocal {
+            // Not the whole disk or home folder: that is a lot, and macOS asks
+            // about Desktop, Documents and Downloads one by one.
+            let home = TagPlace.localFolder(FileManager.default.homeDirectoryForCurrentUser)
+            guard !TagIndex.isInside(home, folder), folder != "/Volumes" else { return }
+        }
+        guard !(scannedRoots[place.key] ?? []).contains(where: { TagIndex.isInside(root, $0) }) else { return }
+        scannedRoots[place.key, default: []].append(root)
+        tagScans += 1
+        Task.detached(priority: .utility) { [weak self] in
+            let exists = await TagScan.run(place, root: root) { [weak self] folder, files in
+                await self?.scanned(files, in: folder, of: place)
+            }
+            await self?.scanEnded(place, root: root, exists: exists)
+        }
+    }
+
+    private func scanned(_ files: [String: FileTags], in folder: String, of place: TagPlace) async {
+        var files = files
+        let id = place.key + "\n" + folder
+        // Read again if a tag was changed here meanwhile.
+        while tagsPending > 0 || editedTagFolders.contains(id) {
+            await tagWork?.value
+            editedTagFolders.remove(id)
+            let store = place.open(folder)
+            guard let fresh = try? await store.loadTags(in: store.currentPath) else { return }
+            files = fresh.files
+        }
+        guard tagPlaces[place.key] != nil else { return }
+        if tagIndex.set(files, in: folder, of: place.key) { tagIndexChanged(place) }
+    }
+
+    private func scanEnded(_ place: TagPlace, root: String, exists: (@Sendable (String) -> Bool)?) {
+        tagScans -= 1
+        guard let exists, tagPlaces[place.key] != nil else { return }
+        if tagIndex.prune(place.key, under: root, keep: exists) { tagIndexChanged(place) }
     }
 
     /// Whether a move to `path` would leave a file where it is.
@@ -740,6 +1020,7 @@ public class AppState: ObservableObject {
             do {
                 let source = VaultSource(bridge: bridge, currentPath: vaultPath)
                 try await source.deleteCurrentDirectory()
+                self.dropFromTagIndex(source)
                 self.buildVaultSidebar(bridge: bridge, rootName: bridge.vaultPath.lastPathComponent)
                 // If we were viewing that folder, go back to root
                 if let vaultSource = self.mediaSource as? VaultSource,
@@ -801,7 +1082,7 @@ public class AppState: ObservableObject {
 
         // Same vault → move (preserve existing behaviour)
         if transfer.isVault && transfer.sourceRootPath == sidebarItem.url.path {
-            guard let sourceItem = mediaItems.first(where: { $0.url.path == transfer.itemRelativePath }) else { return }
+            guard let sourceItem = draggedItem(transfer) else { return }
             moveItem(sourceItem, to: destVaultPath)
             return
         }
@@ -960,7 +1241,7 @@ public class AppState: ObservableObject {
     }
 
     public var isSourceWritable: Bool {
-        mediaSource is WritableMediaSource
+        source(for: selectedItem) is WritableMediaSource
     }
 
     public func invalidateThumbnail(for item: MediaItem) {
@@ -972,7 +1253,8 @@ public class AppState: ObservableObject {
 
     public func insertMediaItem(_ item: MediaItem, after existing: MediaItem) {
         if let index = mediaItems.firstIndex(where: { $0.id == existing.id }) {
-            mediaItems.insert(item, at: index + 1)
+            let results = mediaSource as? TagResultsSource
+            mediaItems.insert(results?.adopt(item, besides: existing) ?? item, at: index + 1)
         }
     }
 
@@ -981,7 +1263,7 @@ public class AppState: ObservableObject {
         if let cached = thumbnailCache.get(for: item.id) {
             return cached
         }
-        guard let source = mediaSource else { return nil }
+        guard let source = source(for: item) else { return nil }
         let revision = thumbnailRevisions[item.id]
         guard let (image, isEdited) = await drawThumbnail(for: item, size: size, source: source) else { return nil }
         // Edited again meanwhile: this one is already out of date.
@@ -1155,6 +1437,10 @@ public class AppState: ObservableObject {
                 self.folderPreviews = [:]
                 self.folderTiles = tiles
                 self.loadTags(from: source)
+                if let name = self.revealName, let index = items.firstIndex(where: { $0.name == name }) {
+                    self.selectedIndex = index
+                }
+                self.revealName = nil
 
                 // Resolve pending selection if set
                 if let name = self.pendingSelectionName,
@@ -1427,7 +1713,9 @@ public class AppState: ObservableObject {
               let bridge = driveVaultBridges[rootId] else { return }
         Task {
             do {
-                try await DriveVaultSource(bridge: bridge, currentPath: path).deleteCurrentDirectory()
+                let deleted = DriveVaultSource(bridge: bridge, currentPath: path)
+                try await deleted.deleteCurrentDirectory()
+                self.dropFromTagIndex(deleted)
                 let parent = (path as NSString).deletingLastPathComponent
                 self.refreshDriveVaultSidebar(bridge: bridge, path: parent == "." ? "" : parent)
                 if let current = self.mediaSource as? DriveVaultSource, current.bridge === bridge,
@@ -1661,7 +1949,8 @@ extension AppState {
         let saved = (AppSettings.shared.stringArray(forKey: Self.serversKey) ?? []).filter { $0 != server }
         AppSettings.shared.set(saved, forKey: Self.serversKey)
         serverSidebarItems.removeAll { RemoteLocation.parse($0.url)?.server == server }
-        if let remote = mediaSource as? RemoteVaultSource, remote.client === client {
+        for key in tagPlaces.keys where URL(string: key).flatMap(RemoteLocation.parse)?.server == server { forgetTagPlace(key) }
+        if mediaSource is TagResultsSource || (mediaSource as? RemoteVaultSource)?.client === client {
             mediaSource = nil
             mediaItems = []
         }
@@ -1923,8 +2212,9 @@ extension AppState {
               let client = serverClients[location.server] else { return }
         Task {
             do {
-                try await RemoteVaultSource(client: client, vaultID: vaultID, vaultName: "", currentPath: path)
-                    .deleteCurrentDirectory()
+                let deleted = RemoteVaultSource(client: client, vaultID: vaultID, vaultName: "", currentPath: path)
+                try await deleted.deleteCurrentDirectory()
+                dropFromTagIndex(deleted)
                 func remove(_ items: [SidebarItem]) -> [SidebarItem] {
                     items.filter { $0.id != item.id }.map { var copy = $0; copy.children = remove($0.children); return copy }
                 }
@@ -1964,7 +2254,7 @@ extension AppState {
         if let location = URL(string: transfer.sourceRootPath).flatMap(RemoteLocation.parse),
            let vaultID = location.vaultID, let client = serverClients[location.server] {
             if transfer.sourceRootPath == sidebarItem.url.absoluteString,
-               let item = mediaItems.first(where: { $0.url.path == transfer.itemRelativePath }) {
+               let item = draggedItem(transfer) {
                 moveItem(item, to: destPath)
                 return
             }
@@ -2031,6 +2321,13 @@ extension AppState {
     private func adoptRemoteCache(_ bridge: GocryptfsBridge, server: String, vaultID: String, key: String) {
         guard unlockedRemoteVaults.contains(key) else { return }
         remoteCaches[key] = bridge
+        // Now its index can be kept on disk, sealed by this session.
+        if tagPlaces.removeValue(forKey: key) != nil, let client = serverClients[server],
+           let (place, _) = tagPlace(of: RemoteVaultSource(client: client, vaultID: vaultID,
+                                                           vaultName: Self.remoteVaultNames[key] ?? "Vault",
+                                                           cache: bridge), folder: "") {
+            tagIndexChanged(place)
+        }
         if let current = mediaSource as? RemoteVaultSource, current.cache == nil,
            current.vaultID == vaultID, current.client.baseURL.absoluteString == server {
             let history = folderHistory
@@ -2045,7 +2342,7 @@ extension AppState {
     /// Keeps a remote or Drive vault file on this Mac (as ciphertext), so it
     /// opens and plays without the network.
     public func cacheFile(_ item: MediaItem) {
-        guard let source = mediaSource as? OfflineCaching, source.canCache, cacheProgress[item.url] == nil else { return }
+        guard let source = offlineCaching(for: item), cacheProgress[item.url] == nil else { return }
         let url = item.url
         cacheProgress[url] = 0
         cacheTasks[url] = Task {
@@ -2071,7 +2368,7 @@ extension AppState {
     }
 
     public func uncacheFile(_ item: MediaItem) {
-        guard let source = mediaSource as? OfflineCaching else { return }
+        guard let source = offlineCaching(for: item) else { return }
         Task {
             await source.uncache(item)
             cacheRevision += 1

@@ -39,6 +39,11 @@ public struct BrowserView: View {
             Glass.lightCanvas.ignoresSafeArea()
 
             ScrollView {
+              VStack(spacing: 0) {
+                Color.clear.frame(height: 76)
+                LabelMatches(searchText: $searchText)
+                    .padding(.leading, 16)
+                    .padding(.trailing, showInfo ? 300 : 16)
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(visibleFolders) { FolderCell(tile: $0) }
                     ForEach(visibleItems, id: \.item.id) { entry in
@@ -51,10 +56,10 @@ public struct BrowserView: View {
                             }
                     }
                 }
-                .padding(.top, 76)
                 .padding(.leading, 16)
                 .padding(.trailing, showInfo ? 300 : 16)
                 .padding(.bottom, 24)
+              }
             }
             .dropDestination(for: URL.self) { urls, _ in
                 guard appState.mediaSource is WritableMediaSource else { return false }
@@ -84,7 +89,7 @@ public struct BrowserView: View {
 
             if showInfo, let item = appState.selectedItem {
                 ItemInfoCard(item: item, preview: selectedPreview,
-                             footnote: appState.mediaSource is VaultSource ? "Decrypted in memory only" : nil)
+                             footnote: appState.source(for: item) is VaultSource ? "Decrypted in memory only" : nil)
                     .frame(width: 268)
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -148,7 +153,7 @@ public struct BrowserView: View {
             .glassCapsule()
 
             HStack(spacing: 2) {
-                if appState.canTag { filterMenu }
+                if appState.canTag || appState.mediaSource is TagResultsSource { filterMenu }
                 if appState.mediaSource is WritableMediaSource {
                     GlassIconButton(systemImage: "square.and.arrow.down", help: "Import") { importFiles() }
                     GlassIconButton(systemImage: "folder.badge.plus", help: "New Folder") { showNewFolderDialog = true }
@@ -182,6 +187,10 @@ public struct BrowserView: View {
                 ForEach(appState.knownLabels, id: \.self) { Text($0).tag(String?.some($0)) }
             }
             .pickerStyle(.inline)
+            if appState.tagFilter.isOn, !(appState.mediaSource is TagResultsSource) {
+                Divider()
+                Button("Show Matches from Everywhere") { appState.showEverywhere(appState.tagFilter) }
+            }
         } label: {
             Image(systemName: appState.tagFilter.isOn ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                 .foregroundStyle(appState.tagFilter.isOn ? Color.accentColor : Color.primary)
@@ -213,6 +222,12 @@ public struct BrowserView: View {
                 .foregroundStyle(.secondary)
                 .padding(.leading, 6)
                 .fixedSize()
+            if let results = source as? TagResultsSource, results.unreachableFolders > 0 {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .help(results.unreachableFolders == 1 ? "1 folder couldn't be read, so its files are missing here"
+                          : "\(results.unreachableFolders) folders couldn't be read, so their files are missing here")
+            }
         }
     }
 
@@ -344,13 +359,16 @@ public struct ThumbnailCell: View {
         .help(item.name)
         .accessibilityLabel(item.name)
         .contextMenu {
-            if let caching = appState.mediaSource as? OfflineCaching, caching.canCache {
+            if appState.mediaSource is TagResultsSource {
+                Button("Show in Folder") { appState.showInFolder(item) }
+            }
+            if appState.offlineCaching(for: item) != nil {
                 Button("Cache File") {
                     appState.cacheFile(item)
                 }
                 .disabled(appState.isCaching(item))
             }
-            if appState.isSourceWritable {
+            if appState.source(for: item) is WritableMediaSource {
                 Button("Move…") { appState.requestMove(item) }
                 Button("Delete…", role: .destructive) { appState.pendingDelete = item }
             }
@@ -359,7 +377,7 @@ public struct ThumbnailCell: View {
 
     public var body: some View {
         Group {
-            if let transfer = MediaTransfer(for: item, source: appState.mediaSource) {
+            if let transfer = MediaTransfer(for: item, source: appState.source(for: item)) {
                 cellContent.draggable(transfer)
             } else {
                 cellContent
@@ -367,7 +385,7 @@ public struct ThumbnailCell: View {
         }
         // Drawing a photo's thumbnail can cache it, so look again after that.
         .task(id: "\(item.id)-\(appState.cacheRevision)-\(thumbnail != nil)", priority: .utility) {
-            guard let source = appState.mediaSource as? OfflineCaching, source.canCache else {
+            guard let source = appState.offlineCaching(for: item) else {
                 cachedFraction = nil
                 return
             }

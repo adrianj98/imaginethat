@@ -38,6 +38,10 @@ struct ImageThatApp: App {
                     appState.openFolder()
                 }
                 .keyboardShortcut("o", modifiers: .command)
+                Button("Sync Labels") {
+                    appState.syncLabelsNow()
+                }
+                .keyboardShortcut("r", modifiers: .command)
             }
         }
 

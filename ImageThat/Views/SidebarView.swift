@@ -10,6 +10,7 @@ public struct SidebarView: View {
         List(selection: $appState.selectedSidebarItem) {
             favoritesSection
             foldersSection
+            LabelsSection()
             googleDriveSection
             serversSection
         }

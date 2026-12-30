@@ -58,10 +58,10 @@ struct TagEditor: View {
                         appState.addLabel(newLabel, to: item)
                         newLabel = ""
                     }
-                let others = appState.knownLabels.filter { !tags.has($0) }
+                let others = appState.allLabels.map(\.name).filter { !tags.has($0) }
                 if !others.isEmpty {
                     Menu {
-                        ForEach(others, id: \.self) { label in
+                        ForEach(others.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }, id: \.self) { label in
                             Button(label) { appState.addLabel(label, to: item) }
                         }
                     } label: {
@@ -69,7 +69,30 @@ struct TagEditor: View {
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
-                    .help("Labels used in this folder")
+                    .help("All labels in use")
+                }
+            }
+            let suggested = suggestions(tags)
+            if !suggested.isEmpty {
+                FlowLayout(spacing: 6) {
+                    ForEach(suggested, id: \.self) { label in
+                        Button {
+                            appState.addLabel(label, to: item)
+                            newLabel = ""
+                        } label: {
+                            Label(label, systemImage: "plus")
+                                .lineLimit(1)
+                                .font(.system(size: 11))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .foregroundStyle(dark ? Color.white.opacity(0.75) : Color.secondary)
+                                .overlay(Capsule().stroke(dark ? Color.white.opacity(0.25) : Color.black.opacity(0.15)))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Add this label")
+                        .accessibilityLabel("Add label \(label)")
+                    }
                 }
             }
         }
@@ -77,6 +100,14 @@ struct TagEditor: View {
             newLabel = ""
             typing = false
         }
+    }
+
+    /// Labels used before: the most used, or those matching what is typed.
+    private func suggestions(_ tags: FileTags) -> [String] {
+        let typed = newLabel.trimmingCharacters(in: .whitespaces)
+        return Array(appState.allLabels.map(\.name).filter {
+            !tags.has($0) && (typed.isEmpty || $0.localizedCaseInsensitiveContains(typed))
+        }.prefix(6))
     }
 }
 

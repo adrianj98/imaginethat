@@ -25,6 +25,10 @@ public enum AppPaths {
     /// mounts, in one store with one size limit.
     public static let networkCache: URL = ensureDir(cacheRoot.appendingPathComponent("network", isDirectory: true))
 
+    /// `~/.imagethat/cache/tags` — the index of scores and labels over all
+    /// folders; a vault's is encrypted with the vault's key.
+    public static let tagIndex: URL = ensureDir(cacheRoot.appendingPathComponent("tags", isDirectory: true))
+
     /// `~/.imagethat/passwords` — vault password store.
     public static let passwordsDir: URL = ensureDir(root.appendingPathComponent("passwords", isDirectory: true))
 

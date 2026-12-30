@@ -66,7 +66,7 @@ struct ItemInfoCard: View {
 
             Spacer(minLength: 0)
 
-            if let caching = appState.mediaSource as? OfflineCaching, caching.canCache {
+            if let caching = appState.offlineCaching(for: item) {
                 CacheFileRow(item: item, source: caching, dark: dark)
             }
 
@@ -148,7 +148,7 @@ struct ItemInfoCard: View {
         facts = ItemFacts(kind: ItemFacts.kind(for: item))
         tags = []
         text = ""
-        guard let source = appState.mediaSource else { return }
+        guard let source = appState.source(for: item) else { return }
         if item.url.isFileURL,
            let attrs = try? FileManager.default.attributesOfItem(atPath: item.url.path) {
             facts.created = attrs[.creationDate] as? Date

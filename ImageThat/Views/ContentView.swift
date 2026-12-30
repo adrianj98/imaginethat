@@ -44,12 +44,12 @@ public struct ContentView: View {
             Button("Delete", role: .destructive) { appState.deleteItem(item) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text(appState.mediaSource is FolderSource
+            Text(appState.source(for: appState.pendingDelete) is FolderSource
                  ? "It and any edits go to the Trash."
                  : "It and any edits are deleted. This can't be undone.")
         }
         .sheet(item: $appState.pendingMove) { item in
-            if let source = appState.mediaSource { MoveSheet(item: item, source: source) }
+            if let source = appState.source(for: item) { MoveSheet(item: item, source: source) }
         }
         .overlay(alignment: .bottom) {
             CopyProgressCard(transfers: appState.transfers)
