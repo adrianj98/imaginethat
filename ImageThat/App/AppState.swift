@@ -1991,6 +1991,8 @@ extension AppState {
     /// it is ready.
     private func openRemoteCache(server: String, vaultID: String, password: String, key: String) {
         guard remoteCaches[key] == nil, let client = serverClients[server] else { return }
+        // A client-decrypt server's vault is already open through the cache.
+        if client.isClientDecrypt { return }
         Task.detached(priority: .utility) { [weak self] in
             guard let bridge = try? await client.openVault(vaultID: vaultID, password: password,
                                                            cacheDir: GocryptfsNetworkCache.directory) else { return }

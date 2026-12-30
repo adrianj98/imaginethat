@@ -54,7 +54,9 @@ public final class RemoteVaultSource: WritableMediaSource, @unchecked Sendable {
         self.vaultID = vaultID
         self.vaultName = vaultName
         self.currentPath = currentPath
-        self.cache = cache
+        // On a client-decrypt server the client's own session already reads
+        // through the network cache, so caching never waits for a second one.
+        self.cache = cache ?? client.engineBridge(vaultID: vaultID)
     }
 
     public func source(at relativePath: String) -> any MediaSource {
@@ -280,6 +282,14 @@ extension RemoteVaultSource: OfflineCaching {
 
     public func prefetch(_ item: MediaItem) async {
         cache?.prefetch(path: item.url.path, head: PrefetchSize.head, tail: PrefetchSize.tail)
+    }
+
+    public func cachePiece(of item: MediaItem, at position: Double) async throws -> Bool {
+        guard let cache else { return false }
+        let path = item.url.path
+        return try await Task.detached(priority: .utility) {
+            try CacheAhead.fetchPiece(cache, path: path, at: position)
+        }.value
     }
 }
 

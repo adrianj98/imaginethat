@@ -65,6 +65,10 @@ data class BrowserState(
     val progress: Float? = null,
     val move: MoveState? = null,
     val canSaveOffline: Boolean = true,
+    /** The files of every folder shown together, without the folders (the offline vault opens this way). */
+    val together: Boolean = false,
+    /** The vault lives elsewhere and its files can be cached on the phone. */
+    val canCache: Boolean = false,
 )
 
 sealed interface BrowserEvent {
@@ -91,7 +95,13 @@ class BrowserViewModel(
     private val offline: OfflineAccess,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) : ViewModel() {
-    private val _state = MutableStateFlow(BrowserState(canSaveOffline = sourceId != OFFLINE_ID))
+    private val _state = MutableStateFlow(
+        BrowserState(
+            canSaveOffline = sourceId != OFFLINE_ID,
+            together = sourceId == OFFLINE_ID,
+            canCache = (source as? LocalSource)?.cachesFiles == true,
+        ),
+    )
     val state: StateFlow<BrowserState> = _state
 
     private val _events = Channel<BrowserEvent>(Channel.UNLIMITED)
@@ -114,6 +124,12 @@ class BrowserViewModel(
         refresh()
     }
 
+    /** Switches between every file together and one folder at a time, starting at the root. */
+    fun showTogether(together: Boolean) {
+        _state.update { it.copy(together = together, items = emptyList()) }
+        navigate("/")
+    }
+
     /** Goes to the parent folder; false when already at the root. */
     fun up(): Boolean {
         val p = _state.value.path.trimEnd('/')
@@ -124,11 +140,12 @@ class BrowserViewModel(
 
     fun refresh() {
         val path = _state.value.path
+        val together = _state.value.together
         loadJob?.cancel()
         _state.update { it.copy(loading = true, error = null, locked = false) }
         loadJob = scope.launch {
             try {
-                val items = source.list(path).sortedWith(ORDER)
+                val items = (if (together) filesUnder(listOf(path)) else source.list(path)).sortedWith(ORDER)
                 _state.update { if (it.path == path) it.copy(items = items, loading = false) else it }
             } catch (e: CancellationException) {
                 throw e
@@ -139,6 +156,18 @@ class BrowserViewModel(
                 _state.update { it.copy(loading = false, error = e.message ?: "Could not open the folder") }
             }
         }
+    }
+
+    /** Every file in [dirs] and the folders below them. */
+    private suspend fun filesUnder(dirs: List<String>): List<Item> {
+        val files = ArrayList<Item>()
+        val pending = ArrayDeque(dirs)
+        while (pending.isNotEmpty()) {
+            for (item in source.list(pending.removeFirst())) {
+                if (item.isDir) pending += item.path else files += item
+            }
+        }
+        return files
     }
 
     // ---- selection -------------------------------------------------------------
@@ -182,6 +211,50 @@ class BrowserViewModel(
                     it.copy(selection = emptySet(), result = OpResult("Saved offline", e.partial.saved, e.partial.failed, note, unlockAfter = locked, skipped = e.partial.skipped))
                 }
             }
+        }
+    }
+
+    // ---- cache on the phone ----------------------------------------------------
+
+    /** Whether [item] is whole on the phone. */
+    suspend fun isCached(item: Item): Boolean = try {
+        (source as? LocalSource)?.isCached(item.path) == true
+    } catch (e: SourceError) {
+        false
+    }
+
+    /** Caches the selected files, and those in selected folders, so they open without downloading again. */
+    fun cacheSelected() {
+        val local = source as? LocalSource ?: return
+        val items = selected()
+        if (!_state.value.canCache || items.isEmpty()) return
+        guarded("Caching") {
+            val ok = ArrayList<String>()
+            val skipped = ArrayList<String>()
+            val failed = LinkedHashMap<String, String>()
+            val files = items.filter { !it.isDir } + filesUnder(items.filter { it.isDir }.map { it.path })
+            for ((i, f) in files.withIndex()) {
+                val name = f.path.trimStart('/')
+                val label = "Caching ${f.name} (${i + 1} of ${files.size})"
+                _state.update { it.copy(busy = label, progress = null) }
+                try {
+                    if (local.isCached(f.path)) {
+                        skipped += name
+                        continue
+                    }
+                    local.cacheFile(f.path) { done, total ->
+                        if (total > 0) _state.update { it.copy(progress = (done.toFloat() / total).coerceIn(0f, 1f)) }
+                    }
+                    ok += name
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: SourceError.Locked) {
+                    throw e
+                } catch (e: Exception) {
+                    failed[name] = e.message ?: e.toString()
+                }
+            }
+            _state.update { it.copy(selection = emptySet(), result = OpResult("Cached on this phone", ok, failed, skipped = skipped)) }
         }
     }
 

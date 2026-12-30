@@ -27,6 +27,8 @@ public struct VideoPlayerView: View {
     @State private var cachedRanges: [ClosedRange<Double>] = []
     @State private var bufferedRanges: [ClosedRange<Double>] = []
     @State private var cacheTask: Task<Void, Never>?
+    /// Stores the rest of the open video in the network cache.
+    @State private var cacheAheadTask: Task<Void, Never>?
     /// The player is stalled waiting for data (shown after a short delay so
     /// quick seeks don't flash the spinner).
     @State private var isBuffering = false
@@ -110,12 +112,16 @@ public struct VideoPlayerView: View {
             closePlayer()
             hideTask?.cancel()
             cacheTask?.cancel()
+            cacheAheadTask?.cancel()
             bufferingTask?.cancel()
         }
         .onChange(of: edit) { _, _ in applyTrim(seekToStart: false) }
         .onChange(of: item) { _, newItem in
             closePlayer()
             hideTask?.cancel()
+            cacheAheadTask?.cancel()
+            currentTime = 0
+            duration = 0
             cachedRanges = []
             bufferedRanges = []
             bufferedAhead = nil
@@ -145,6 +151,7 @@ public struct VideoPlayerView: View {
             applyTrim(seekToStart: true)
             avPlayer.play()
             watchCache(source: source)
+            cacheAhead(source: source)
             prefetchNextIfReady()
         } catch {
             self.player = nil
@@ -222,12 +229,45 @@ public struct VideoPlayerView: View {
     private func prefetchNextIfReady() {
         guard !prefetchedNext, let next = appState.nextItem else { return }
         if next.mediaType == .video {
-            guard let ahead = bufferedAhead else { return }
-            let loadedToEnd = duration > 0 && currentTime + ahead >= duration - 0.5
-            guard ahead >= 15 || loadedToEnd else { return }
+            guard playbackIsAhead else { return }
         }
         prefetchedNext = true
         appState.prefetch(next)
+    }
+
+    /// Playback has 15 s in hand (or the rest of the video), so other reads
+    /// may use the network.
+    private var playbackIsAhead: Bool {
+        guard let ahead = bufferedAhead else { return false }
+        return ahead >= 15 || (duration > 0 && currentTime + ahead >= duration - 0.5)
+    }
+
+    /// Stores the video from the playhead to its end while it is open, one
+    /// piece at a time, waiting whenever playback needs the network.
+    private func cacheAhead(source: any MediaSource) {
+        cacheAheadTask?.cancel()
+        let item = self.item
+        cacheAheadTask = Task {
+            while !Task.isCancelled {
+                guard playbackIsAhead, duration > 0 else {
+                    try? await Task.sleep(for: .seconds(1))
+                    continue
+                }
+                let ranges = await source.cachedRanges(for: item)
+                guard let gap = CacheAhead.nextGap(in: ranges, from: currentTime / duration) else {
+                    // Held to the end; a seek back may open a gap again.
+                    try? await Task.sleep(for: .seconds(2))
+                    continue
+                }
+                do {
+                    let size = try await source.fileSize(for: item)
+                    guard !Task.isCancelled, CacheAhead.hasRoom(fileSize: size) else { return }
+                    guard try await source.cachePiece(of: item, at: gap) else { return }
+                } catch {
+                    try? await Task.sleep(for: .seconds(5))
+                }
+            }
+        }
     }
 
     private func updateBuffering(_ waiting: Bool) {

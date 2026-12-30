@@ -1,8 +1,10 @@
 package ai.alertd.imagethat.ui
 
+import ai.alertd.imagethat.data.CopyJob
 import ai.alertd.imagethat.data.FakeLocalVault
 import ai.alertd.imagethat.data.Item
 import ai.alertd.imagethat.data.LocalSource
+import ai.alertd.imagethat.data.LocalVaultApi
 import ai.alertd.imagethat.data.MediaKind
 import ai.alertd.imagethat.data.SourceError
 import ai.alertd.imagethat.data.VaultSource
@@ -172,6 +174,50 @@ class BrowserViewModelTest {
         v.toggle(file("/", "a.jpg"))
         v.saveSelectedOffline()
         assertNull(v.state.value.result)
+    }
+
+    @Test fun offlineVaultShowsTheFilesOfAllFoldersTogether() = runTest {
+        val src = memTrip()
+        src.tree["/Alpha"]!! += folder("/Alpha", "Deep")
+        src.tree["/Alpha/Deep"] = mutableListOf(file("/Alpha/Deep", "a.jpg"))
+        val v = vm(src, sourceId = OFFLINE_ID)
+        val s = v.state.first { !it.loading }
+        assertTrue(s.together)
+        assertEquals(listOf("/a.jpg", "/Alpha/Deep/a.jpg", "/b.jpg", "/Alpha/c.jpg"), s.items.map { it.path })
+        v.showTogether(false)
+        assertEquals(listOf("Alpha", "Zed", "a.jpg", "b.jpg"), v.state.first { !it.loading }.items.map { it.name })
+    }
+
+    @Test fun otherVaultsOpenByFolderAndCannotCacheWithoutAnEngineCache() = runTest {
+        val s = vm(memTrip()).state.first { !it.loading }
+        assertFalse(s.together)
+        assertFalse(s.canCache)
+    }
+
+    @Test fun cacheSelectedCachesFilesAndReportsEach() = runTest {
+        val vault = object : LocalVaultApi by FakeLocalVault() {
+            val cached = hashSetOf("/T/old.jpg")
+            override fun list(path: String) = when (path) {
+                "/" -> """[{"name":"T","isDir":true,"size":0},{"name":"a.jpg","isDir":false,"size":3},{"name":"bad.jpg","isDir":false,"size":3}]"""
+                else -> """[{"name":"new.jpg","isDir":false,"size":3},{"name":"old.jpg","isDir":false,"size":3}]"""
+            }
+            override fun cacheFile(job: CopyJob, path: String) {
+                if (path == "/bad.jpg") throw Exception("no signal")
+                cached += path
+            }
+            override fun isCached(path: String) = path in cached
+        }
+        val v = vm(LocalSource(vault, cachesFiles = true))
+        assertTrue(v.state.first { !it.loading }.canCache)
+        assertFalse(v.isCached(file("/", "a.jpg")))
+        v.selectAll()
+        v.cacheSelected()
+        val r = v.state.first { it.result != null }.result!!
+        assertEquals(listOf("a.jpg", "T/new.jpg"), r.ok)
+        assertEquals(listOf("T/old.jpg"), r.skipped)
+        assertEquals(setOf("bad.jpg"), r.failed.keys)
+        assertEquals(setOf("/a.jpg", "/T/new.jpg", "/T/old.jpg"), vault.cached)
+        assertTrue(v.isCached(file("/", "a.jpg")))
     }
 
     @Test fun saveOfflineWithoutAnOpenOfflineVaultAsksForUnlockAndKeepsSelection() = runTest {

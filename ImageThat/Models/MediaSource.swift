@@ -45,6 +45,10 @@ public protocol MediaSource: Sendable {
     /// done; does nothing where the file is already on disk.
     func prefetch(_ item: MediaItem) async
 
+    /// Fetch the piece of the file at `position` (0...1) into the network
+    /// cache. False when that stored nothing new, e.g. on a local disk.
+    func cachePiece(of item: MediaItem, at position: Double) async throws -> Bool
+
     /// Where a copy reads `item` from, for the Go engine; nil when this
     /// source can't be copied from.
     func copyEndpoint(for item: MediaItem) -> CopyEndpoint?
@@ -56,6 +60,8 @@ public extension MediaSource {
     func cachedRanges(for item: MediaItem) async -> [ClosedRange<Double>] { [] }
 
     func prefetch(_ item: MediaItem) async {}
+
+    func cachePiece(of item: MediaItem, at position: Double) async throws -> Bool { false }
 }
 
 /// How much of a video `prefetch` reads: enough of the start to play for a

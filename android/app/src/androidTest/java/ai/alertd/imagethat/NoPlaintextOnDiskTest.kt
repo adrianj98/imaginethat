@@ -222,14 +222,11 @@ class NoPlaintextOnDiskTest {
         val offline = session.source(OFFLINE_ID) as LocalSource
         val folders = runBlocking { offline.list("/") }
         assertEquals("the offline vault should hold exactly the saved server folder", 1, folders.size)
-        waitForTag("item-${folders[0].name}")
         var dir = "/" + folders[0].name
-        rule.onNodeWithTag("item-${folders[0].name}").performClick()
         val vaults = runBlocking { offline.list(dir) }
         assertEquals(1, vaults.size)
-        waitForTag("item-${vaults[0].name}")
         dir += "/" + vaults[0].name
-        rule.onNodeWithTag("item-${vaults[0].name}").performClick()
+        // The offline vault opens with the files of every folder together.
         waitForTag("item-pic.png")
         loadThumbnail(OFFLINE_ID, "$dir/pic.png")
         rule.onNodeWithTag("item-pic.png").performClick()

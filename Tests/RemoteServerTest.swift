@@ -293,6 +293,28 @@ enum RemoteServerTest {
             let size = try await root.fileSize(for: video)
             check("lists decrypted names and sizes", size == videoSize, "\(size) vs \(videoSize)")
 
+            check("Cache File is offered as soon as the vault opens", root.canCache, "")
+            // Over 50 MiB, so the engine reads it in pieces.
+            try await client.upload(vaultID: vault.id, directory: "", name: "long.mp4", data: Data(count: 60 << 20))
+            if let long = try await root.listMedia().first(where: { $0.name == "long.mp4" }) {
+                let start = 0.3
+                var pieces = 0
+                while pieces < 50, let gap = CacheAhead.nextGap(in: await root.cachedRanges(for: long), from: start) {
+                    guard try await root.cachePiece(of: long, at: gap) else { break }
+                    pieces += 1
+                }
+                let held = await root.cachedRanges(for: long)
+                check("caching ahead stores the video from the playhead to its end",
+                      pieces > 1 && CacheAhead.nextGap(in: held, from: start) == nil, "\(pieces) pieces, \(held)")
+                check("caching ahead leaves out what is before the playhead",
+                      (CacheAhead.nextGap(in: held, from: 0) ?? 1) < start, "\(held)")
+                let fraction = CacheAhead.heldFraction(held)
+                check("a partly cached video counts as partly cached", fraction > 0.7 && fraction < 0.9999, "\(fraction)")
+                try await root.deleteItem(long)
+            } else {
+                check("uploads a long video", false, "")
+            }
+
             let reader = RemoteRangeReader(client: client, vaultID: vault.id)
             let fh = try FileHandle(forReadingFrom: videoFixture)
             defer { try? fh.close() }

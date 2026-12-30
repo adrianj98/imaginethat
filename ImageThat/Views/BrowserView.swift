@@ -227,6 +227,29 @@ public struct BrowserView: View {
     }
 }
 
+/// Whether a file is on this Mac: whole, partly (a video watched part-way) or
+/// only on the server.
+private struct CacheBadge: View {
+    let fraction: Double
+
+    private var look: (icon: String, text: String) {
+        // Rounding can leave a whole file a hair under 1.
+        if fraction > 0.9999 { return ("checkmark.circle.fill", "Cached on this Mac") }
+        if fraction > 0 { return ("circle.lefthalf.filled", "\(max(1, Int(fraction * 100)))% cached on this Mac") }
+        return ("cloud", "Not cached")
+    }
+
+    var body: some View {
+        Image(systemName: look.icon)
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(fraction > 0.9999 ? AnyShapeStyle(.green) : AnyShapeStyle(.primary))
+            .frame(width: 22, height: 22)
+            .background(.regularMaterial, in: Circle())
+            .help(look.text)
+            .accessibilityLabel(look.text)
+    }
+}
+
 public struct ThumbnailCell: View {
     @EnvironmentObject var appState: AppState
     public let item: MediaItem
@@ -235,6 +258,8 @@ public struct ThumbnailCell: View {
     @State private var thumbnailLoadFailed = false
     @State private var lastItemID: MediaItem.ID?
     @State private var lastRevision = 0
+    /// How much of the file is cached on this Mac; nil where nothing is cached (a local folder).
+    @State private var cachedFraction: Double?
 
     private var isSelected: Bool { appState.selectedIndex == index }
 
@@ -295,6 +320,9 @@ public struct ThumbnailCell: View {
                 .help(tags.labels.joined(separator: ", "))
             }
         }
+        .overlay(alignment: .topLeading) {
+            if let cachedFraction { CacheBadge(fraction: cachedFraction).padding(10) }
+        }
         .overlay(alignment: .topTrailing) {
             if isSelected {
                 Image(systemName: "checkmark")
@@ -336,6 +364,14 @@ public struct ThumbnailCell: View {
             } else {
                 cellContent
             }
+        }
+        // Drawing a photo's thumbnail can cache it, so look again after that.
+        .task(id: "\(item.id)-\(appState.cacheRevision)-\(thumbnail != nil)", priority: .utility) {
+            guard let source = appState.mediaSource as? OfflineCaching, source.canCache else {
+                cachedFraction = nil
+                return
+            }
+            cachedFraction = CacheAhead.heldFraction(await source.cachedRanges(for: item))
         }
         .task(id: "\(item.id)-\(isSelected)-\(appState.thumbnailRevisions[item.id] ?? 0)", priority: isSelected ? .userInitiated : .utility) {
             let revision = appState.thumbnailRevisions[item.id] ?? 0

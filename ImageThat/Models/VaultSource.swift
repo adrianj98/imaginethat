@@ -95,6 +95,14 @@ public final class VaultSource: WritableMediaSource, @unchecked Sendable {
         bridge.prefetch(path: item.url.path, head: PrefetchSize.head, tail: PrefetchSize.tail)
     }
 
+    public func cachePiece(of item: MediaItem, at position: Double) async throws -> Bool {
+        let bridge = self.bridge
+        let path = item.url.path
+        return try await Task.detached(priority: .utility) {
+            try CacheAhead.fetchPiece(bridge, path: path, at: position)
+        }.value
+    }
+
     public func createPlayerItem(for item: MediaItem) throws -> AVPlayerItem {
         let resourceLoader = EncryptedResourceLoader(bridge: bridge, relativePath: item.url.path)
         var components = URLComponents()

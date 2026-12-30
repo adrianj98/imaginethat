@@ -680,12 +680,12 @@ private fun RowScope.KeepOnPhoneTile(source: LocalSource, item: Item, background
         }
     }
     val label = when (val st = state) {
-        Keep.Checking, Keep.Remote -> if (error != null) "Retry keep" else "Keep on phone"
+        Keep.Checking, Keep.Remote -> if (error != null) "Retry" else "Cache"
         is Keep.Fetching -> st.fraction?.let { "Cancel ${(it * 100).toInt()}%" } ?: "Cancel"
-        Keep.OnPhone -> "On phone"
+        Keep.OnPhone -> "Cached"
     }
     ActionTile(
-        label, if (state == Keep.OnPhone) AppIcons.Check else AppIcons.SaveOffline, { onClick() },
+        label, if (state == Keep.OnPhone) AppIcons.Check else AppIcons.Phone, { onClick() },
         Modifier.testTag("viewer-keep").semantics { error?.let { stateDescription = it } },
         tone = if (state == Keep.OnPhone) ActionTone.Accent else ActionTone.Default,
         enabled = state != Keep.Checking, height = 60.dp, background = background,

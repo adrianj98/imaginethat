@@ -53,11 +53,15 @@ public final class DriveVaultSource: WritableMediaSource, @unchecked Sendable {
         try vault.createPlayerItem(for: item)
     }
 
+    public func prefetch(_ item: MediaItem) async { await vault.prefetch(item) }
+
+    public func cachePiece(of item: MediaItem, at position: Double) async throws -> Bool {
+        try await vault.cachePiece(of: item, at: position)
+    }
+
     /// The ciphertext ranges of this file held in the Drive cache, as
     /// fractions of the file. Ciphertext and plaintext offsets differ only
     /// by gocryptfs' fixed per-block overhead, so the fractions carry over.
-    public func prefetch(_ item: MediaItem) async { await vault.prefetch(item) }
-
     public func cachedRanges(for item: MediaItem) async -> [ClosedRange<Double>] {
         bridge.cachedRanges(path: item.url.path)
     }

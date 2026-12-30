@@ -291,7 +291,10 @@ private fun GalleryLayout(
             if (selecting) {
                 SelectionHeader(state.selection.size, onCancel = onEndSelect, onSelectAll = vm::selectAll)
             } else {
-                GalleryHeader(session, vm.rootLabel, state, onBack, onStartSelect, onNavigate = vm::navigate)
+                GalleryHeader(
+                    session, vm.rootLabel, state, onBack, onStartSelect, onNavigate = vm::navigate,
+                    onShowTogether = if (sourceId == OFFLINE_ID) vm::showTogether else null,
+                )
             }
             state.busy?.let { label ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -317,7 +320,7 @@ private fun GalleryLayout(
                     CircularProgressIndicator(color = Palette.Accent)
                 }
                 state.items.isEmpty() && state.error == null && !state.locked -> EmptyFolder()
-                else -> ItemGrid(sourceId, state, vm, selecting, onOpenFile)
+                else -> ItemGrid(sourceId, state, vm, selecting, onOpenFile, isCached = if (state.canCache) vm::isCached else null)
             }
         }
 
@@ -327,6 +330,9 @@ private fun GalleryLayout(
             ActionBar(bottom.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                 if (state.canSaveOffline) {
                     ActionTile("Save offline", AppIcons.SaveOffline, { onAction(); vm.saveSelectedOffline() }, Modifier.testTag("action-save-offline"), tone = ActionTone.Accent, enabled = any)
+                }
+                if (state.canCache) {
+                    ActionTile("Cache", AppIcons.Phone, { onAction(); vm.cacheSelected() }, Modifier.testTag("action-cache"), enabled = any && state.busy == null)
                 }
                 ActionTile(
                     "Move to…", AppIcons.MoveTo, { onAction(); vm.startMove() }, Modifier.testTag("action-move"),
@@ -340,10 +346,13 @@ private fun GalleryLayout(
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RoundIconButton(
-                    AppIcons.FolderPlus, "New folder", onNewFolder, Modifier.testTag("menu-new-folder"),
-                    background = Palette.Surface, bordered = true, size = 56.dp, iconSize = 22.dp,
-                )
+                // A new folder would not show up among files shown together.
+                if (!state.together) {
+                    RoundIconButton(
+                        AppIcons.FolderPlus, "New folder", onNewFolder, Modifier.testTag("menu-new-folder"),
+                        background = Palette.Surface, bordered = true, size = 56.dp, iconSize = 22.dp,
+                    )
+                }
                 PillButton("Upload", onUpload, Modifier.testTag("fab"), icon = AppIcons.Upload)
             }
         }
@@ -358,9 +367,17 @@ private fun GalleryHeader(
     onBack: () -> Unit,
     onStartSelect: () -> Unit,
     onNavigate: (String) -> Unit,
+    /** Switches between all files together and folders; null where there is no such choice. */
+    onShowTogether: ((Boolean) -> Unit)?,
 ) {
     Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TopBar(onBack, backDescription = "Back", backTag = "browser-back") {
+            if (onShowTogether != null) {
+                OutlinePill(
+                    if (state.together) "Folders" else "All files", { onShowTogether(!state.together) },
+                    Modifier.testTag("browser-together"),
+                )
+            }
             OutlinePill("Select", onStartSelect, Modifier.testTag("browser-select"), enabled = state.items.isNotEmpty())
             RoundIconButton(
                 AppIcons.LockAction, "Lock all vaults", { session.lockAll() }, Modifier.testTag("browser-lock"),
@@ -516,7 +533,7 @@ private val TileShape = RoundedCornerShape(6.dp)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ItemGrid(sourceId: String, state: BrowserState, vm: BrowserViewModel, selecting: Boolean, onOpenFile: (Item) -> Unit) {
+private fun ItemGrid(sourceId: String, state: BrowserState, vm: BrowserViewModel, selecting: Boolean, onOpenFile: (Item) -> Unit, isCached: (suspend (Item) -> Boolean)?) {
     val haptic = LocalHapticFeedback.current
     val folders = state.items.filter { it.isDir }
     val files = state.items.filter { !it.isDir }
@@ -548,7 +565,10 @@ private fun ItemGrid(sourceId: String, state: BrowserState, vm: BrowserViewModel
             }
         }
         items(files, key = { it.path }) { item ->
-            FileTile(sourceId, item, selected = item.path in state.selection, selecting = selecting, onClick = { click(item) }, onLongClick = { longClick(item) })
+            FileTile(
+                sourceId, item, selected = item.path in state.selection, selecting = selecting,
+                onClick = { click(item) }, onLongClick = { longClick(item) }, isCached = isCached, cacheKey = state.busy == null,
+            )
         }
     }
 }
@@ -573,7 +593,22 @@ private fun FolderRow(item: Item, selected: Boolean, selecting: Boolean, onClick
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileTile(sourceId: String, item: Item, selected: Boolean, selecting: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun FileTile(
+    sourceId: String,
+    item: Item,
+    selected: Boolean,
+    selecting: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    /** Tells whether the file is on the phone; null for a vault that caches nothing. */
+    isCached: (suspend (Item) -> Boolean)?,
+    /** The cached badge is looked up again when this changes. */
+    cacheKey: Any,
+) {
+    var cached by remember(item.path) { mutableStateOf<Boolean?>(null) }
+    // Loading a photo's thumbnail can cache it.
+    var loaded by remember(item.path) { mutableStateOf(false) }
+    if (isCached != null) LaunchedEffect(item.path, cacheKey, loaded) { cached = isCached(item) }
     Box(
         Modifier
             .padding(bottom = 3.dp)
@@ -597,6 +632,7 @@ private fun FileTile(sourceId: String, item: Item, selected: Boolean, selecting:
                     contentDescription = item.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
+                    onSuccess = { loaded = true },
                 )
             } else {
                 Text(
@@ -613,6 +649,17 @@ private fun FileTile(sourceId: String, item: Item, selected: Boolean, selecting:
                     Modifier.align(Alignment.BottomStart).padding(6.dp).size(22.dp).clip(CircleShape).background(Palette.Scrim),
                     contentAlignment = Alignment.Center,
                 ) { Icon(AppIcons.Play, "Video", Modifier.size(12.dp), tint = Palette.Text) }
+            }
+        }
+        cached?.let { onPhone ->
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(6.dp).size(22.dp).clip(CircleShape).background(Palette.Scrim),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (onPhone) AppIcons.Check else AppIcons.Cloud, if (onPhone) "Cached on this phone" else "Not cached",
+                    Modifier.size(12.dp), tint = if (onPhone) Palette.Online else Palette.Text,
+                )
             }
         }
         if (selecting) SelectCheck(selected, Modifier.align(Alignment.TopEnd).padding(6.dp))

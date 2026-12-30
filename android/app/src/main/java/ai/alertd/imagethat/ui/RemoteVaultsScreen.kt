@@ -87,7 +87,7 @@ private sealed interface Load {
  * wants its access password (saved like a vault password). Its vaults are then opened on the phone
  * ([LocalVaults.openRemote]) and browsed as a [LocalSource]: the vault password never goes to the
  * server, writes are encrypted on the phone (the server gets only ciphertext), and single files
- * can be kept on the phone (Keep on phone).
+ * can be kept on the phone (Cache).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

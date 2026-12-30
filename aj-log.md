@@ -1153,3 +1153,13 @@ Research first: Core Image (already used) on the Mac, GPU shaders on Android, LU
 - **Why:** the user saw no Cache File button and no cached bar on a server vault video.
 - **What:** a folder tile or Go Up could hold a remote source made before the vault's cache session opened. `AppState.show` now attaches the session.
 - **Checked:** `make build`. Not tried in the running app.
+
+## 2026-12-30 — Cache the rest of an open video, cached badges, offline files together (Mac, Android)
+User reports: the Mac "caches very very little" of server videos and has no cache button; offline saves on Android should show together, not in folders; show what is cached.
+- **Cause (Mac):** the cache only kept what the player read, about a minute ahead (169 MB of an 8.4 GB video). The Cache File button was missing because the installed app predated 3db7e05.
+- **CacheAhead.swift (new), VideoPlayerView:** while a server or Drive video is open, the rest of it from the playhead on is stored, a piece at a time. It waits until playback is 15 s ahead, and stops on leaving the video, under 20 GB free disk, or for a file over half the cache limit. User chose this over a few minutes ahead or button only.
+- **RemoteVaultSource / AppState:** on a client-decrypt server the source uses the client's own session, which already reads through the cache, so Cache File is there at once; no second session is opened.
+- **Mac grid:** a badge on each server or Drive file: cached, partly cached (with the percentage on hover) or not cached.
+- **Android, offline vault:** opens with the files of all folders together; a "Folders" / "All files" button switches. Saves keep their folders inside the vault, so same-named files don't clash and earlier saves show too.
+- **Android, caching:** "Cache" when selecting files or folders in a client-decrypt server or Drive vault, and a cached / not cached badge on tiles. The viewer's "Keep on phone" is now "Cache": the old label was cut off.
+- **Checked:** Mac logic tests 206 passed, 1 failed ("every next video has a picture", fails without this change too), run from a scratch copy because /tmp/imagethat-test* belongs to another account. Android unit tests pass. Before the badges were added, 25 emulator tests (browser, edit, no-plaintext): 4 failed, the same 4 without this change. Badges and buttons not looked at on screen.
