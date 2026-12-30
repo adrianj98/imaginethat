@@ -270,3 +270,66 @@ func TestUncache(t *testing.T) {
 	}
 	_ = cacheDir
 }
+
+// slowed holds back every file response, as a server behind a busy link does.
+func slowed(delay *atomic.Int64) func(http.ResponseWriter, *http.Request) http.ResponseWriter {
+	return func(w http.ResponseWriter, _ *http.Request) http.ResponseWriter {
+		time.Sleep(time.Duration(delay.Load()))
+		return w
+	}
+}
+
+func TestCachedFileOpensWithoutWaitingForASlowServer(t *testing.T) {
+	old, changed := pattern(1, 400_000), pattern(2, 400_000)
+	remote, local, fake, _ := setup(t, old)
+	var delay atomic.Int64
+	fake.wrap = slowed(&delay)
+	if got, err := remote.ReadFile("clip.mov"); err != nil || !bytes.Equal(got, old) {
+		t.Fatal(len(got), err)
+	}
+
+	delay.Store(int64(time.Second))
+	start := time.Now()
+	got, err := remote.ReadFile("clip.mov")
+	if took := time.Since(start); err != nil || !bytes.Equal(got, old) || took > 500*time.Millisecond {
+		t.Fatalf("cached file: %d bytes in %v, %v", len(got), took, err)
+	}
+
+	// Changed on the server: at most one opening shows the old one.
+	if err := local.Remove("clip.mov"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := local.Create("clip.mov", bytes.NewReader(changed)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1200 * time.Millisecond) // the check above is over
+	if _, err := remote.ReadFile("clip.mov"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if got, err := remote.ReadFile("clip.mov"); err != nil || !bytes.Equal(got, changed) {
+		t.Fatalf("changed file still shows its old contents (%v)", err)
+	}
+}
+
+// Labels and saved edits are read, changed and written back: an old copy
+// would undo what another device changed.
+func TestSmallCachedFileIsAlwaysChecked(t *testing.T) {
+	remote, local, fake, _ := setup(t, pattern(1, 5000))
+	if _, err := remote.ReadFile("clip.mov"); err != nil {
+		t.Fatal(err)
+	}
+	if err := local.Remove("clip.mov"); err != nil {
+		t.Fatal(err)
+	}
+	want := pattern(2, 5000)
+	if _, err := local.Create("clip.mov", bytes.NewReader(want)); err != nil {
+		t.Fatal(err)
+	}
+	var delay atomic.Int64
+	delay.Store(int64(300 * time.Millisecond))
+	fake.wrap = slowed(&delay)
+	if got, err := remote.ReadFile("clip.mov"); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("small file came from an old copy (%v)", err)
+	}
+}

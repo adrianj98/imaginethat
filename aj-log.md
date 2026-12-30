@@ -1177,3 +1177,10 @@ User: the app gets busy with background work; the image or video on screen must 
 - **Why:** the user asked to push everything and create a release.
 - **What:** everything since v0.8.0: caching the rest of an open video, cached badges, viewed file first with download slots, Android offline files together and Cache button, video crop/trim/keyframes, scores and labels, folders in the Mac grid. Tag `v0.9.0` builds the Android APK and web server; the Mac app isn't part of releases.
 - **Emulator:** 25 tests, 3 failed (video-frame copy and two fullscreen tests, which failed before this work too).
+
+## 2026-12-30 — Cached photos open without waiting for the server
+- **Why:** the user reported that images are sometimes really slow to load even when cached.
+- **Cause:** opening a file held whole on disk still waited for the server to say whether it had changed, without a limit. Then it asked for saved edits, one request after the other. Those blocking calls also ran on Swift's few shared threads.
+- **What:** the engine waits at most 150 ms for that check when the file is held whole; the check carries on, and a change it finds shows the next time the file is opened. Files up to 256 KB (labels, saved edits) are always checked first, because they are changed and written back. Mac: photo and edits load at the same time, "no saved edits" is remembered for 5 minutes, and calls that wait have their own threads.
+- **Trade-off:** a photo changed on another device can show its old version once; edits saved on another Mac can take up to 5 minutes to show.
+- **Checked:** new tests with a server that takes 1 s to answer: opening went from 1.0 s to under 0.5 s. Engine and library suites pass; Mac suite 220 passed, 1 failed (next-video, as before). Web: `TestCopyFaultsDriveCancelDuringStall` fails now and then, 3 of 24 runs without this change and 2 of 24 with it. Not tried against the user's server or on Android, which gets the engine part with its next build.

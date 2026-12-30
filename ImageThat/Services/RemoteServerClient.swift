@@ -89,6 +89,10 @@ public final class RemoteServerClient: @unchecked Sendable {
     private var mode: RemoteServerMode?
     private var loggedIn = false
     private var bridges: [String: GocryptfsBridge] = [:]
+    /// When the server last said a file of saved edits isn't there.
+    private var noEdits: [String: Date] = [:]
+    /// Counts files written, which may be saved edits.
+    private var editWrites = 0
 
     public init(baseURL: URL) {
         self.baseURL = baseURL
@@ -304,7 +308,47 @@ public final class RemoteServerClient: @unchecked Sendable {
 
     /// Runs a blocking Go library call away from the caller's thread.
     private func offThread<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
-        try await Task.detached { try body() }.value
+        try await BlockingReads.run(body)
+    }
+
+    // MARK: - Photos without saved edits
+
+    /// How long "no saved edits" is believed. Another device may add some.
+    private static let noEditsFor: TimeInterval = 300
+
+    /// Whether the server said a moment ago that there is no file of saved
+    /// edits at `path`. The thumbnail asks; opening the photo needn't again.
+    private func knownWithoutEdits(vaultID: String, path: String) -> Bool {
+        lock.withLock { noEdits["\(vaultID)/\(path)"].map { Date().timeIntervalSince($0) < Self.noEditsFor } ?? false }
+    }
+
+    /// A file of saved edits, or nil when the server says there is none.
+    /// Throws when it can't be told, such as when the server is out of reach.
+    func savedEdits(vaultID: String, path: String) async throws -> Data? {
+        if knownWithoutEdits(vaultID: vaultID, path: path) { return nil }
+        let before = lock.withLock { editWrites }
+        do {
+            return try await fileData(vaultID: vaultID, path: path)
+        } catch where Self.isNotFound(error) {
+            // Unless some were saved while the answer was on its way.
+            lock.withLock { if editWrites == before { noEdits["\(vaultID)/\(path)"] = Date() } }
+            return nil
+        }
+    }
+
+    private static func isNotFound(_ error: Error) -> Bool {
+        switch error {
+        case GocryptfsError.decryptFailed(let message): return message.contains("no such file or directory") || message.contains("not found")
+        case RemoteServerError.http(let status, _): return status == 404
+        default: return false
+        }
+    }
+
+    private func forgetWithoutEdits(_ vaultID: String, _ path: String) {
+        lock.withLock {
+            editWrites += 1
+            noEdits["\(vaultID)/\(path)"] = nil
+        }
     }
 
     // MARK: - Reading
@@ -392,6 +436,11 @@ public final class RemoteServerClient: @unchecked Sendable {
 
     /// Renames or relocates an entry; `to` is the full destination path.
     public func move(vaultID: String, from: String, to: String) async throws {
+        try await moveEntry(vaultID: vaultID, from: from, to: to)
+        forgetWithoutEdits(vaultID, to)
+    }
+
+    private func moveEntry(vaultID: String, from: String, to: String) async throws {
         if let bridge = try localVault(vaultID) {
             return try await offThread { try bridge.move(from: from, to: to) }
         }
@@ -413,6 +462,11 @@ public final class RemoteServerClient: @unchecked Sendable {
 
     /// Uploads an in-memory file. The server refuses to overwrite.
     public func upload(vaultID: String, directory: String, name: String, data: Data) async throws {
+        try await uploadEntry(vaultID: vaultID, directory: directory, name: name, data: data)
+        forgetWithoutEdits(vaultID, Self.join(directory, name))
+    }
+
+    private func uploadEntry(vaultID: String, directory: String, name: String, data: Data) async throws {
         if let bridge = try localVault(vaultID) {
             let path = Self.join(directory, name)
             return try await offThread {

@@ -28,6 +28,17 @@ enum BackgroundReads {
     }
 }
 
+/// Runs blocking engine calls something on screen waits for. Not on Swift's
+/// own threads: there is one per core, and a few calls waiting for a slow
+/// server would hold up everything else, cached or not.
+enum BlockingReads {
+    static func run<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(with: Result(catching: body)) }
+        }
+    }
+}
+
 /// Set once, from any thread.
 private final class CancelFlag: @unchecked Sendable {
     private let lock = NSLock()

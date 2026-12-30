@@ -95,7 +95,8 @@ public final class RemoteVaultSource: WritableMediaSource, @unchecked Sendable {
     public func loadImage(for item: MediaItem) async throws -> NSImage {
         let data: Data
         if let cache {
-            data = try cache.decryptFile(path: item.url.path)
+            let path = item.url.path
+            data = try await BlockingReads.run { try cache.decryptFile(path: path) }
         } else {
             data = try await client.fileData(vaultID: vaultID, path: item.url.path)
         }
@@ -134,7 +135,10 @@ public final class RemoteVaultSource: WritableMediaSource, @unchecked Sendable {
     }
 
     public func fileSize(for item: MediaItem) async throws -> Int64 {
-        if let cache { return try cache.fileSize(path: item.url.path) }
+        if let cache {
+            let path = item.url.path
+            return try await BlockingReads.run { try cache.fileSize(path: path) }
+        }
         return try await client.fileSize(vaultID: vaultID, path: item.url.path)
     }
 
@@ -297,8 +301,7 @@ extension RemoteVaultSource: OfflineCaching {
 extension RemoteVaultSource: EditRecipeStore {
     public func loadEditRecipe(for item: MediaItem) async throws -> EditRecipe? {
         let path = EditRecipe.sidecarPath(for: item.url.path)
-        guard await hasFile(path) else { return nil }
-        return try EditRecipe.decode(await client.fileData(vaultID: vaultID, path: path))
+        return try await client.savedEdits(vaultID: vaultID, path: path).map(EditRecipe.decode)
     }
 
     public func saveEditRecipe(_ recipe: EditRecipe?, for item: MediaItem) async throws {

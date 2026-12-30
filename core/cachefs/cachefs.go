@@ -15,6 +15,7 @@ import (
 	"io"
 	"io/fs"
 	"sync"
+	"time"
 
 	"github.com/adrianm/imagethat/core/cache"
 	"github.com/adrianm/imagethat/core/vault"
@@ -43,7 +44,34 @@ type FS struct {
 
 	mu    sync.Mutex
 	metas map[string]cache.Meta // by ciphertext path, as of the last FileSize
+	// checks are the version checks under way, by path.
+	checks map[string]*check
+	// stale paths were found changed after what is held had been handed out;
+	// their next opening waits for the transport.
+	stale map[string]bool
 }
+
+// check is one Stat; done closes when it is over and the rest is set.
+type check struct {
+	done chan struct{}
+	size int64
+	err  error
+	// late is set when an opening went ahead without the answer, with held.
+	late bool
+	held cache.Meta
+	// answered is set once the transport has replied in time.
+	answered bool
+}
+
+// checkWait is how long opening a file held whole waits to hear whether it
+// changed. On a busy link the answer can take seconds, for a file that is
+// right here.
+const checkWait = 150 * time.Millisecond
+
+// alwaysCheck is the size up to which a file is never opened unchecked:
+// labels and saved edits are read, changed and written back, and an old copy
+// would undo another device's changes.
+const alwaysCheck = 256 << 10
 
 var (
 	_ vault.VFS           = (*FS)(nil)
@@ -54,25 +82,112 @@ var (
 
 // New wraps src. ranges is the shared store (nil: reads go straight to src).
 func New(src Source, ranges *cache.Ranges, prefix string, fatal ...error) *FS {
-	return &FS{src: src, cache: cache.NewThrough(ranges), prefix: prefix, fatal: fatal, metas: make(map[string]cache.Meta)}
+	return &FS{src: src, cache: cache.NewThrough(ranges), prefix: prefix, fatal: fatal, metas: make(map[string]cache.Meta),
+		checks: make(map[string]*check), stale: make(map[string]bool)}
 }
 
 func (f *FS) key(path string) string { return f.prefix + path }
 
 // FileSize asks the transport for the file's version and size, so a file
-// changed elsewhere is never served from what is held for an older version.
+// changed elsewhere is not served from what is held for an older version. For
+// a file held whole it waits only checkWait: a change found after that shows
+// the next time the file is opened.
 func (f *FS) FileSize(path string) (int64, error) {
-	key := f.key(path)
+	held, ok := f.held(path)
+	quick := ok && held.Size > alwaysCheck && f.cache.Complete(held)
+
+	f.mu.Lock()
+	quick = quick && !f.stale[path]
+	c := f.checks[path]
+	if c == nil || !quick {
+		c = &check{done: make(chan struct{})}
+		if quick {
+			f.checks[path] = c
+		}
+		f.mu.Unlock()
+		if !quick {
+			f.run(path, c)
+			return c.size, c.err
+		}
+		go f.run(path, c)
+	} else {
+		f.mu.Unlock()
+	}
+
+	timer := time.NewTimer(checkWait)
+	defer timer.Stop()
+	select {
+	case <-c.done:
+		return c.size, c.err
+	case <-timer.C:
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	select {
+	case <-c.done:
+		return c.size, c.err
+	default:
+	}
+	if f.checks[path] != c || c.answered {
+		// Written or removed here meanwhile, or the answer is just in.
+		f.mu.Unlock()
+		<-c.done
+		f.mu.Lock()
+		return c.size, c.err
+	}
+	c.late, c.held = true, held
+	f.metas[path] = held
+	return held.Size, nil
+}
+
+// run does the check c and records what it finds.
+func (f *FS) run(path string, c *check) {
 	version, size, err := f.src.Stat(path)
+	f.mu.Lock()
+	if c.late {
+		// Someone is reading the held copy: leave it to them until the next
+		// opening. A check overtaken by a write here says nothing any more.
+		if f.checks[path] == c {
+			delete(f.checks, path)
+			if errors.Is(err, fs.ErrNotExist) || f.isFatal(err) || (err == nil && version != c.held.Version) {
+				f.stale[path] = true
+			}
+		}
+		c.size, c.err = size, err
+		close(c.done)
+		f.mu.Unlock()
+		return
+	}
+	c.answered = true
+	f.mu.Unlock()
+	size, err = f.checked(path, version, size, err)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.checks[path] == c {
+		delete(f.checks, path)
+	}
+	c.size, c.err = size, err
+	close(c.done)
+}
+
+func (f *FS) isFatal(err error) bool {
+	for _, e := range f.fatal {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// checked takes in the transport's answer about path.
+func (f *FS) checked(path, version string, size int64, err error) (int64, error) {
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			f.forget(path)
 			return 0, err
 		}
-		for _, e := range f.fatal {
-			if errors.Is(err, e) {
-				return 0, err
-			}
+		if f.isFatal(err) {
+			return 0, err
 		}
 		// Offline, timed out, or the transport is failing: use what is held.
 		if m, ok := f.held(path); ok {
@@ -80,9 +195,10 @@ func (f *FS) FileSize(path string) (int64, error) {
 		}
 		return 0, err
 	}
-	m := cache.Meta{Key: key, Version: version, Size: size}
+	m := cache.Meta{Key: f.key(path), Version: version, Size: size}
 	f.mu.Lock()
 	f.metas[path] = m
+	delete(f.stale, path)
 	f.mu.Unlock()
 	return size, nil
 }
@@ -126,6 +242,8 @@ func (f *FS) held(path string) (cache.Meta, bool) {
 func (f *FS) forget(path string) {
 	f.mu.Lock()
 	delete(f.metas, path)
+	delete(f.checks, path)
+	delete(f.stale, path)
 	f.mu.Unlock()
 	f.cache.Drop(f.key(path))
 }

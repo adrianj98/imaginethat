@@ -12,10 +12,11 @@ public struct LoadedPhoto: @unchecked Sendable {
     public let editedCG: CGImage?
 
     public static func load(_ item: MediaItem, from source: any MediaSource) async throws -> LoadedPhoto {
+        // Both at once: over a network each is at least a round trip.
+        async let saved: EditRecipe? = (source as? EditRecipeStore)?.loadEditRecipe(for: item)
         let image = try await source.loadImage(for: item)
-        var recipe: EditRecipe?
         // A photo whose edits can't be read is still worth showing.
-        if let store = source as? EditRecipeStore { recipe = try? await store.loadEditRecipe(for: item) }
+        var recipe = try? await saved
         if recipe?.isIdentity == true { recipe = nil }
         return await make(image, recipe)
     }

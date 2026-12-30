@@ -161,7 +161,10 @@ enum RemoteServerTest {
             check("server: the recipe file is hidden", try await photos.listMedia().count == 2, "")
             try await photos.saveEditRecipe(nil, for: image)
             check("server: saving no recipe removes it", try await photos.loadEditRecipe(for: image) == nil, "")
+            check("server: a photo without edits has none", try await photos.loadEditRecipe(for: copy) == nil, "")
             try await photos.saveEditRecipe(recipe, for: copy)
+            check("server: edits show right after \"none\" was remembered",
+                  try await photos.loadEditRecipe(for: copy) == recipe, "")
 
             // Move into the vault root, then delete.
             try await photos.moveItem(copy, to: "")
