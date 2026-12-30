@@ -310,6 +310,24 @@ public final class GocryptfsBridge: @unchecked Sendable {
         _ = path.withCString { GocryptfsPrefetch(sessionID, UnsafeMutablePointer(mutating: $0), head, tail) }
     }
 
+    /// Names the file on screen: its network reads go before all others,
+    /// which wait or are interrupted. Can ask the network for its name.
+    public func focus(path: String) {
+        _ = path.withCString { GocryptfsFocus(sessionID, UnsafeMutablePointer(mutating: $0)) }
+    }
+
+    /// No file is on screen.
+    public static func clearFocus() {
+        _ = "".withCString { GocryptfsFocus(0, UnsafeMutablePointer(mutating: $0)) }
+    }
+
+    /// Stores the piece of a file at `position` (0...1) in the network cache,
+    /// after anything the file on screen needs. Blocks on the network.
+    public func cachePiece(path: String, at position: Double) throws {
+        let rc = path.withCString { GocryptfsCachePiece(sessionID, UnsafeMutablePointer(mutating: $0), position) }
+        guard rc == 0 else { throw GocryptfsError.decryptFailed("cache piece: " + Self.describeWriteCode(rc)) }
+    }
+
     /// Parts of a file held in the network cache, as fractions of its length.
     /// Empty for local vaults.
     public func cachedRanges(path: String) -> [ClosedRange<Double>] {

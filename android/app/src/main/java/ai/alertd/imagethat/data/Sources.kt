@@ -7,8 +7,10 @@ import ai.alertd.imagethat.remote.RemoteError
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -213,6 +215,9 @@ interface LocalVaultApi {
     /** Hands the engine's caches a preview rendered on the phone. */
     fun storeThumbnail(path: String, px: Int, jpeg: ByteArray) = Unit
 
+    /** Names the file on screen: its downloads go before all others. Empty for none. */
+    fun focus(path: String) = Unit
+
     /** Keeps the file readable without the network (a server vault opened with a cache, or Drive). Blocks. */
     fun cacheFile(job: CopyJob, path: String)
     fun isCached(path: String): Boolean
@@ -252,6 +257,8 @@ class MobileVaultApi(private val v: mobile.Vault) : LocalVaultApi {
 
     override fun thumbnail(path: String, px: Int): ByteArray = v.thumbnail(path, px.toLong())
     override fun storeThumbnail(path: String, px: Int, jpeg: ByteArray) = v.storeThumbnail(path, px.toLong(), jpeg)
+
+    override fun focus(path: String) = v.focus(path)
 
     override fun cacheFile(job: CopyJob, path: String) = v.cacheFile((job as GoJob).job, path)
     override fun isCached(path: String): Boolean = v.isCached(path)
@@ -353,7 +360,7 @@ class LocalSource(
         val name = path.substringAfterLast('/')
         val kind = mediaKindOf(name, false, "")
         if (kind == MediaKind.OTHER) return ByteArray(0)
-        val cached = io { vault.thumbnail(path, px) }
+        val cached = withContext(THUMB_IO) { ensureActive(); local { vault.thumbnail(path, px) } }
         if (cached.isNotEmpty() || kind != MediaKind.IMAGE) return cached
         return thumbLimit.withPermit {
             withContext(Dispatchers.IO) {
@@ -416,6 +423,11 @@ class LocalSource(
         runJob(job, onProgress) { vault.cacheFile(job, path) }
     }
 
+    /** The file on screen, null for none: its downloads go before all others. Returns at once. */
+    fun focus(path: String?) {
+        if (cachesFiles) FOCUS.launch { runCatching { vault.focus(path.orEmpty()) } }
+    }
+
     suspend fun isCached(path: String): Boolean = io { vault.isCached(path) }
 
     /** Drops the phone's copy of [path]; the file itself stays where it is. */
@@ -426,6 +438,10 @@ class LocalSource(
         const val MAX_THUMB_SOURCE = 24L * 1024 * 1024
         const val THUMB_CONCURRENCY = 2
         private val THUMB_LIMIT = Semaphore(THUMB_CONCURRENCY)
+        /** Thumbnails wait for the file on screen; they must not use up the threads it loads on. */
+        private val THUMB_IO = Dispatchers.IO.limitedParallelism(6)
+        /** One at a time, so focus changes stay in order. */
+        private val FOCUS = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     }
 }
 

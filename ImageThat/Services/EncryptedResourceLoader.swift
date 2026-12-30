@@ -71,7 +71,9 @@ public final class EncryptedResourceLoader: NSObject, AVAssetResourceLoaderDeleg
             let chunkSize: Int32 = 256 * 1024 // 256KB chunks
             let released = self.released
 
-            DispatchQueue.global(qos: .userInitiated).async {
+            // A thread of its own: readers of videos not on screen can wait
+            // long, and would use up a shared pool the player needs.
+            let thread = Thread {
                 do {
                     var bytesRead: Int64 = 0
                     var currentOffset = offset
@@ -85,11 +87,9 @@ public final class EncryptedResourceLoader: NSObject, AVAssetResourceLoaderDeleg
                         let remaining = totalRequested - bytesRead
                         let toRead = Int32(min(Int64(chunkSize), remaining))
 
-                        let data = try bridge.readRange(
-                            path: relativePath,
-                            offset: currentOffset,
-                            length: toRead
-                        )
+                        let data = try autoreleasepool {
+                            try bridge.readRange(path: relativePath, offset: currentOffset, length: toRead)
+                        }
 
                         if data.isEmpty {
                             logger.info("EOF at offset=\(currentOffset)")
@@ -113,6 +113,8 @@ public final class EncryptedResourceLoader: NSObject, AVAssetResourceLoaderDeleg
                     loadingRequest.finishLoading(with: error)
                 }
             }
+            thread.qualityOfService = .userInitiated
+            thread.start()
             return true
         }
 

@@ -287,8 +287,12 @@ func (r *RawFS) url(op, path string) string {
 }
 
 func (r *RawFS) get(method, op, path string, header http.Header) (*http.Response, error) {
+	return r.getContext(context.Background(), method, op, path, header)
+}
+
+func (r *RawFS) getContext(ctx context.Context, method, op, path string, header http.Header) (*http.Response, error) {
 	return r.c.do(func() (*http.Request, error) {
-		req, err := http.NewRequest(method, r.url(op, path), nil)
+		req, err := http.NewRequestWithContext(ctx, method, r.url(op, path), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -326,11 +330,16 @@ func status(resp *http.Response, op, path string) error {
 // ReadAt fetches one byte range. A short result at the end of the file comes
 // with io.EOF, as io.ReaderAt requires.
 func (r *RawFS) ReadAt(path string, off int64, buf []byte) (int, error) {
+	return r.ReadAtContext(context.Background(), path, off, buf)
+}
+
+// ReadAtContext is ReadAt, stopping when ctx is cancelled.
+func (r *RawFS) ReadAtContext(ctx context.Context, path string, off int64, buf []byte) (int, error) {
 	if len(buf) == 0 {
 		return 0, nil
 	}
 	h := http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", off, off+int64(len(buf))-1)}}
-	resp, err := r.get(http.MethodGet, "file", path, h)
+	resp, err := r.getContext(ctx, http.MethodGet, "file", path, h)
 	if err != nil {
 		return 0, err
 	}

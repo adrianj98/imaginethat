@@ -23,7 +23,7 @@ public class AppState: ObservableObject {
             if mediaSource == nil { folderTiles = [] }
         }
     }
-    @Published public var mediaItems: [MediaItem] = []
+    @Published public var mediaItems: [MediaItem] = [] { didSet { updateFocus() } }
     /// The folders inside the one listed.
     @Published public private(set) var folderTiles: [FolderTile] = []
     private var folderPreviews: [FolderTile.ID: FolderPreview] = [:]
@@ -31,7 +31,7 @@ public class AppState: ObservableObject {
     @Published private var folderHistory: [any MediaSource] = []
     /// History for a vault opened from the grid, taken up once it is unlocked.
     private var vaultReturn: (vault: URL, history: [any MediaSource])?
-    @Published public var selectedIndex: Int = 0
+    @Published public var selectedIndex: Int = 0 { didSet { updateFocus() } }
     /// Counts a photo's edits, so its thumbnail is drawn again.
     @Published public private(set) var thumbnailRevisions: [MediaItem.ID: Int] = [:]
     /// Photos known to have saved edits, for the badge in the grid.
@@ -48,7 +48,11 @@ public class AppState: ObservableObject {
     @Published public var pendingMove: MediaItem?
     /// The last file deleted or moved away, so the viewer knows why it changed.
     private(set) var removedURL: URL?
-    @Published public var viewMode: ViewMode = .grid
+    @Published public var viewMode: ViewMode = .grid { didSet { updateFocus() } }
+    /// The file the engine fetches first: the one in the viewer.
+    private var focused: (session: Int32, path: String)?
+    /// Keeps focus changes in order, off the main thread.
+    private let focusQueue = DispatchQueue(label: "com.imagethat.focus", qos: .userInitiated)
     @Published public var isLoading = false
     @Published public var errorMessage: String?
     @Published public var showVaultUnlock = false
@@ -235,6 +239,30 @@ public class AppState: ObservableObject {
     public var nextItem: MediaItem? {
         guard selectedIndex + 1 < mediaItems.count else { return nil }
         return mediaItems[selectedIndex + 1]
+    }
+
+    /// Tells the engine which file is on screen, so that its downloads go
+    /// before thumbnails, prefetching, caching and copies.
+    private func updateFocus() {
+        var bridge: GocryptfsBridge?
+        var path = ""
+        if viewMode == .detail, mediaItems.indices.contains(selectedIndex) {
+            path = mediaItems[selectedIndex].url.path
+            switch mediaSource {
+            case let source as RemoteVaultSource: bridge = source.cache
+            case let source as DriveVaultSource: bridge = source.bridge
+            case let source as VaultSource: bridge = source.bridge
+            default: break
+            }
+        }
+        if let bridge {
+            if let focused, focused == (bridge.sessionID, path) { return }
+            focused = (bridge.sessionID, path)
+            focusQueue.async { bridge.focus(path: path) }
+        } else if focused != nil {
+            focused = nil
+            focusQueue.async { GocryptfsBridge.clearFocus() }
+        }
     }
 
     /// Start loading the item the viewer will most likely show next: a full
@@ -990,7 +1018,7 @@ public class AppState: ObservableObject {
         //    with the vault key) and its own decoders for JPEG/PNG/GIF/WebP/BMP.
         let engine = Self.thumbnailer(for: source)
         if let engine,
-           let jpeg = try? engine.thumbnail(path: item.url.path, maxEdge: maxEdge),
+           let jpeg = try? await BackgroundReads.run({ try engine.thumbnail(path: item.url.path, maxEdge: maxEdge) }),
            let image = NSImage(data: jpeg) {
             return image
         }

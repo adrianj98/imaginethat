@@ -80,7 +80,7 @@ public final class VaultSource: WritableMediaSource, @unchecked Sendable {
         if item.mediaType == .video {
             return try await loadVideoThumbnail(for: item, size: size)
         }
-        return try loadImageThumbnail(for: item, size: size)
+        return try await loadImageThumbnail(for: item, size: size)
     }
 
     public func fileSize(for item: MediaItem) async throws -> Int64 {
@@ -144,8 +144,9 @@ public final class VaultSource: WritableMediaSource, @unchecked Sendable {
         return data
     }
 
-    private func loadImageThumbnail(for item: MediaItem, size: CGSize) throws -> NSImage {
-        let data = try readFileInChunks(path: item.url.path)
+    private func loadImageThumbnail(for item: MediaItem, size: CGSize) async throws -> NSImage {
+        let path = item.url.path
+        let data = try await BackgroundReads.run { try self.readFileInChunks(path: path) }
         let maxDimension = max(size.width, size.height) * 2
 
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {

@@ -190,6 +190,11 @@ extern DecryptResult GocryptfsCachedRanges(int sessionID, char* relativePath);
 // Read a file's first head and last tail bytes into the network cache, to
 // prebuffer it. A no-op for local sessions. Blocks until done.
 extern int GocryptfsPrefetch(int sessionID, char* relativePath, int64_t head, int64_t tail);
+// The file on screen: its network reads go first and all others wait. An
+// empty path means none.
+extern int GocryptfsFocus(int sessionID, char* relativePath);
+// Store the piece of a file at position (0...1) in the network cache.
+extern int GocryptfsCachePiece(int sessionID, char* relativePath, double position);
 // Re-fetch a Drive vault directory's listing next time (changes made elsewhere).
 extern int GocryptfsRefreshDir(int sessionID, char* relativePath);
 

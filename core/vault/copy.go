@@ -163,3 +163,39 @@ func (s *Session) Prefetch(ctx context.Context, plainPath string, head, tail int
 	}
 	return read(max(headEnd, size-tail), size)
 }
+
+// Prioritizer is an optional VFS capability of network backends: the file on
+// screen is fetched before anything else. Paths are ciphertext paths.
+type Prioritizer interface {
+	Focus(cipherPath string) error
+	CachePiece(cipherPath string, position float64) error
+}
+
+// Focus gives a file's reads priority over all others on the network. It
+// reports false when the file does not come over the network.
+func (s *Session) Focus(plainPath string) (bool, error) {
+	p, ok := s.fs.(Prioritizer)
+	if !ok {
+		return false, nil
+	}
+	cipherPath, err := s.CipherPath(plainPath)
+	if err != nil {
+		return false, err
+	}
+	return true, p.Focus(cipherPath)
+}
+
+// CachePiece stores the piece of a file at position (0...1) in the network
+// cache, waiting for whatever the file on screen needs. A no-op for local
+// vaults. Blocks on the network.
+func (s *Session) CachePiece(plainPath string, position float64) error {
+	p, ok := s.fs.(Prioritizer)
+	if !ok {
+		return nil
+	}
+	cipherPath, err := s.CipherPath(plainPath)
+	if err != nil {
+		return err
+	}
+	return p.CachePiece(cipherPath, position)
+}

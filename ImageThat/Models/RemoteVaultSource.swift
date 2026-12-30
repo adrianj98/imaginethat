@@ -117,7 +117,8 @@ public final class RemoteVaultSource: WritableMediaSource, @unchecked Sendable {
         }
         let data: Data
         if let cache {
-            data = try cache.decryptFile(path: item.url.path)
+            let path = item.url.path
+            data = try await BackgroundReads.run { try cache.decryptFile(path: path) }
         } else {
             data = try await client.fileData(vaultID: vaultID, path: item.url.path)
         }

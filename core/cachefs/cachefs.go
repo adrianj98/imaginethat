@@ -49,6 +49,7 @@ var (
 	_ vault.VFS           = (*FS)(nil)
 	_ vault.Cacher        = (*FS)(nil)
 	_ vault.CacheReporter = (*FS)(nil)
+	_ vault.Prioritizer   = (*FS)(nil)
 )
 
 // New wraps src. ranges is the shared store (nil: reads go straight to src).
@@ -135,14 +136,45 @@ func (f *FS) ReadAt(path string, off int64, buf []byte) (int, error) {
 	if err != nil {
 		return f.src.ReadAt(path, off, buf)
 	}
-	return f.cache.ReadAt(m, off, buf, func(_ context.Context, off, n int64) ([]byte, error) {
+	return f.cache.ReadAt(m, off, buf, f.fetch(path))
+}
+
+func (f *FS) fetch(path string) cache.Fetch {
+	return func(ctx context.Context, off, n int64) ([]byte, error) {
 		data := make([]byte, n)
-		k, err := f.src.ReadAt(path, off, data)
+		var k int
+		var err error
+		if c, ok := f.src.(contextReader); ok {
+			k, err = c.ReadAtContext(ctx, path, off, data)
+		} else {
+			k, err = f.src.ReadAt(path, off, data)
+		}
 		if k > 0 && (err == nil || errors.Is(err, io.EOF)) {
 			return data[:k], nil
 		}
 		return nil, err
-	})
+	}
+}
+
+// contextReader is a Source whose reads can be cancelled, so they make way at
+// once for the file on screen.
+type contextReader interface {
+	ReadAtContext(ctx context.Context, path string, off int64, buf []byte) (int, error)
+}
+
+// Focus gives path's reads priority over every other file's.
+func (f *FS) Focus(path string) error {
+	cache.SetFocus(f.key(path))
+	return nil
+}
+
+// CachePiece stores the window at position (0...1) of path.
+func (f *FS) CachePiece(path string, position float64) error {
+	m, err := f.meta(path)
+	if err != nil {
+		return err
+	}
+	return f.cache.Fill(m, m.Offset(position), f.fetch(path))
 }
 
 func (f *FS) ReadDir(path string) ([]vault.DirEntry, error) { return f.src.ReadDir(path) }

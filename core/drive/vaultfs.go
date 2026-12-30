@@ -225,9 +225,32 @@ func (v *VaultFS) ReadAt(p string, off int64, buf []byte) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return v.cache.ReadAt(meta(f), off, buf, func(ctx context.Context, off, n int64) ([]byte, error) {
+	return v.cache.ReadAt(meta(f), off, buf, v.fetch(f))
+}
+
+func (v *VaultFS) fetch(f File) cache.Fetch {
+	return func(ctx context.Context, off, n int64) ([]byte, error) {
 		return v.c.ReadRange(ctx, f.ID, off, n)
-	})
+	}
+}
+
+// Focus gives p's reads priority over every other file's (vault.Prioritizer).
+func (v *VaultFS) Focus(p string) error {
+	f, err := v.file(p)
+	if err != nil {
+		return err
+	}
+	cache.SetFocus(meta(f).Key)
+	return nil
+}
+
+// CachePiece stores the window at position (0...1) of p.
+func (v *VaultFS) CachePiece(p string, position float64) error {
+	f, err := v.file(p)
+	if err != nil {
+		return err
+	}
+	return v.cache.Fill(meta(f), meta(f).Offset(position), v.fetch(f))
 }
 
 // meta is the cache identity of a Drive file version.

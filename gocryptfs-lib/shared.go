@@ -449,6 +449,36 @@ func GocryptfsPrefetch(sessionID C.int, relativePath *C.char, head, tail C.int64
 	return codeRC(sess.s.Prefetch(context.Background(), C.GoString(relativePath), int64(head), int64(tail)))
 }
 
+// GocryptfsFocus names the file on screen: its reads go before every other
+// network read, which wait. An empty path means none.
+//
+//export GocryptfsFocus
+func GocryptfsFocus(sessionID C.int, relativePath *C.char) C.int {
+	p := C.GoString(relativePath)
+	sess := getSession(sessionID)
+	if p == "" || sess == nil {
+		cache.SetFocus("")
+		return rcOK
+	}
+	ok, err := sess.s.Focus(p)
+	if !ok || err != nil {
+		cache.SetFocus("")
+	}
+	return codeRC(err)
+}
+
+// GocryptfsCachePiece stores the piece of a file at position (0...1) in the
+// network cache, after anything the file on screen needs. Blocks.
+//
+//export GocryptfsCachePiece
+func GocryptfsCachePiece(sessionID C.int, relativePath *C.char, position C.double) C.int {
+	sess := getSession(sessionID)
+	if sess == nil {
+		return rcNoConfig
+	}
+	return codeRC(sess.s.CachePiece(C.GoString(relativePath), float64(position)))
+}
+
 // GocryptfsRefreshDir makes the next listing of a Drive vault directory fetch
 // it again, to pick up changes made elsewhere. A no-op for other sessions.
 //

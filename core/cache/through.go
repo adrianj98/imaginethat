@@ -18,6 +18,12 @@ type Meta struct {
 	Size    int64
 }
 
+// Offset is the byte at position, a fraction of the file as Fractions reports
+// them. It lands just past a window's end, never before it.
+func (m Meta) Offset(position float64) int64 {
+	return max(0, min(int64(position*float64(m.Size))+1, m.Size-1))
+}
+
 // Fetch reads n bytes at off straight from the transport.
 type Fetch func(ctx context.Context, off, n int64) ([]byte, error)
 
@@ -30,7 +36,13 @@ type Through struct {
 	Ranges *Ranges
 
 	mu      sync.Mutex
-	windows map[string]chan struct{} // fetches in progress, by key + window
+	windows map[string]*flight // fetches in progress, by key + window
+}
+
+// flight is one window's fetch; done closes when it is over.
+type flight struct {
+	done chan struct{}
+	task *fetchTask
 }
 
 // Read sizes. Files up to WholeFileMax are downloaded in one request on first
@@ -42,11 +54,36 @@ var (
 
 // NewThrough wraps r, which may be nil (then every read goes to the transport).
 func NewThrough(r *Ranges) *Through {
-	return &Through{Ranges: r, windows: make(map[string]chan struct{})}
+	return &Through{Ranges: r, windows: make(map[string]*flight)}
 }
 
 // ReadAt serves a range from the disk cache or fetches the window around it.
 func (t *Through) ReadAt(m Meta, off int64, buf []byte, fetch Fetch) (int, error) {
+	return t.readAt(m, off, buf, fetch, false)
+}
+
+// Fill stores the window around off without being asked for its bytes by a
+// player: it waits for any fetch the file on screen needs.
+func (t *Through) Fill(m Meta, off int64, fetch Fetch) error {
+	if t == nil || t.Ranges == nil {
+		return ErrNoCache
+	}
+	_, err := t.readAt(m, off, make([]byte, 1), fetch, true)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+// get runs fetch when it is its turn (see scheduler).
+func (t *Through) get(m Meta, task *fetchTask, fetch Fetch, off, n int64) ([]byte, error) {
+	if m.Size <= smallFile {
+		return fetch(context.Background(), off, n)
+	}
+	return network.run(task, func(ctx context.Context) ([]byte, error) { return fetch(ctx, off, n) })
+}
+
+func (t *Through) readAt(m Meta, off int64, buf []byte, fetch Fetch, ahead bool) (int, error) {
 	if len(buf) == 0 {
 		return 0, nil
 	}
@@ -58,7 +95,7 @@ func (t *Through) ReadAt(m Meta, off int64, buf []byte, fetch Fetch) (int, error
 		want = m.Size - off
 	}
 	if t == nil || t.Ranges == nil {
-		data, err := fetch(context.Background(), off, want)
+		data, err := t.get(m, &fetchTask{key: m.Key, ahead: ahead}, fetch, off, want)
 		if err != nil {
 			return 0, err
 		}
@@ -71,23 +108,24 @@ func (t *Through) ReadAt(m Meta, off int64, buf []byte, fetch Fetch) (int, error
 		start, end := window(m.Size, off, want)
 		key := fmt.Sprintf("%s@%d", m.Key, start)
 		t.mu.Lock()
-		if ch, busy := t.windows[key]; busy {
+		if f, busy := t.windows[key]; busy {
 			t.mu.Unlock()
-			<-ch // another reader is fetching this window; then try the cache again
+			network.want(f.task, ahead)
+			<-f.done // another reader is fetching this window; then try the cache again
 			continue
 		}
-		ch := make(chan struct{})
-		t.windows[key] = ch
+		f := &flight{done: make(chan struct{}), task: &fetchTask{key: m.Key, ahead: ahead}}
+		t.windows[key] = f
 		t.mu.Unlock()
 
-		data, err := fetch(context.Background(), start, end-start)
+		data, err := t.get(m, f.task, fetch, start, end-start)
 		if err == nil && len(data) > 0 {
 			err = t.Ranges.Write(m.Key, m.Version, m.Size, start, data)
 		}
 
 		t.mu.Lock()
 		delete(t.windows, key)
-		close(ch)
+		close(f.done)
 		t.mu.Unlock()
 
 		if err != nil && len(data) == 0 {

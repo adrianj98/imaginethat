@@ -7,10 +7,6 @@ public enum CacheAhead {
     /// Filling stops when the disk has less than this left.
     public static let minFreeDisk: Int64 = 20 << 30
 
-    /// Cached pieces end on ciphertext offsets, which don't map exactly to
-    /// plaintext ones; reading slightly past the edge lands in the next piece.
-    private static let nudge: Int64 = 64 << 10
-
     /// Where the first uncached part at or after `position` starts, as
     /// fractions of the file; nil when everything from there on is held.
     public static func nextGap(in ranges: [ClosedRange<Double>], from position: Double) -> Double? {
@@ -38,15 +34,11 @@ public enum CacheAhead {
         return free > minFreeDisk
     }
 
-    /// Has the engine fetch the piece of the file at `position`: it reads the
-    /// network in pieces of several MB, so asking for one byte stores the
-    /// whole piece. Returns false when that stored nothing new, as for a vault
+    /// Has the engine fetch the piece of the file at `position`, several MB,
+    /// giving way to what the player itself needs. Returns false when that stored nothing new, as for a vault
     /// on a local disk. Blocks on the network.
     static func fetchPiece(_ bridge: GocryptfsBridge, path: String, at position: Double) throws -> Bool {
-        let size = try bridge.fileSize(path: path)
-        guard size > 0 else { return false }
-        let offset = min(Int64(position * Double(size)) + nudge, size - 1)
-        _ = try bridge.readRange(path: path, offset: offset, length: 1)
+        try bridge.cachePiece(path: path, at: position)
         guard let gap = nextGap(in: bridge.cachedRanges(path: path), from: position) else { return true }
         return gap > position
     }

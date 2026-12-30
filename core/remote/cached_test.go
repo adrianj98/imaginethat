@@ -29,6 +29,8 @@ type fakeServer struct {
 	down      atomic.Bool
 	fileReqs  atomic.Int64
 	allReqs   atomic.Int64
+	// wrap, if set, stands between file contents and the client.
+	wrap func(http.ResponseWriter, *http.Request) http.ResponseWriter
 }
 
 func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +67,9 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer file.Close()
+		if f.wrap != nil {
+			w = f.wrap(w, r)
+		}
 		http.ServeContent(w, r, "", time.Time{}, file)
 	default:
 		http.NotFound(w, r)

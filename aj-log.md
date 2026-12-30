@@ -1163,3 +1163,12 @@ User reports: the Mac "caches very very little" of server videos and has no cach
 - **Android, offline vault:** opens with the files of all folders together; a "Folders" / "All files" button switches. Saves keep their folders inside the vault, so same-named files don't clash and earlier saves show too.
 - **Android, caching:** "Cache" when selecting files or folders in a client-decrypt server or Drive vault, and a cached / not cached badge on tiles. The viewer's "Keep on phone" is now "Cache": the old label was cut off.
 - **Checked:** Mac logic tests 206 passed, 1 failed ("every next video has a picture", fails without this change too), run from a scratch copy because /tmp/imagethat-test* belongs to another account. Android unit tests pass. Before the badges were added, 25 emulator tests (browser, edit, no-plaintext): 4 failed, the same 4 without this change. Badges and buttons not looked at on screen.
+
+## 2026-12-30 — What you're viewing downloads first; at most 3 other downloads at once
+User: the app gets busy with background work; the image or video on screen must always come first. Then: it downloads too much at once, use download slots.
+- **core/cache/priority.go (new):** one scheduler for every fetch through the network cache (server and Drive vaults, network mounts). The app names the file on screen (`Focus`); its fetches start at once, running ones for other files are cancelled and redone later, and the rest wait until it is done. Others run 3 at a time, oldest first. Files up to 256 KB (saved edits, tags) are never held back.
+- **Filling ahead** (the rest of an open video) also gives way to the player; if the player needs a piece already being fetched, that fetch is promoted, not restarted.
+- **Mac:** `AppState.updateFocus` follows the viewer. Thumbnail reads moved to their own 6-thread queue and each player read loop to its own thread, so waiting background reads can't use up threads the viewer needs.
+- **Android:** the viewer sets the focus; thumbnails have their own 6 threads.
+- **Not covered:** uploads, plain (non-vault) Google Drive files, and server-decrypt servers on Android, which don't go through the network cache. Cancelling a Cache File that is waiting takes effect when its turn comes.
+- **Checked:** new Go tests (with -race): on a simulated 8 MB/s link with 8 other downloads the viewed 2 MB file took 0.32 s of 2.9 s. All Go suites and web tests pass; Mac 206 passed, 1 failed (the known "every next video has a picture"); Android unit tests pass.

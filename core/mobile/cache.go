@@ -44,3 +44,17 @@ func ClearNetworkCache(dir string) error {
 	}
 	return wrapErr(r.Clear())
 }
+
+// Focus names the file on screen: its reads go before every other network
+// read, which wait. An empty path means none.
+func (v *Vault) Focus(path string) error {
+	if path == "" {
+		cache.SetFocus("")
+		return nil
+	}
+	ok, err := v.s.Focus(path)
+	if !ok || err != nil {
+		cache.SetFocus("")
+	}
+	return wrapErr(err)
+}

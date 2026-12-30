@@ -382,6 +382,9 @@ fun ViewerScreen(
         if (showsMedia) view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
     }
+    // What is on screen downloads before thumbnails, neighbouring pages and caching.
+    LaunchedEffect(source, cur?.path) { (source as? LocalSource)?.focus(cur?.path) }
+    DisposableEffect(source) { onDispose { (source as? LocalSource)?.focus(null) } }
     val target = cur?.let { targets[it.path] }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
